@@ -39,7 +39,10 @@
 
   <!-- 模式指示横幅（1:1 对应设计稿 .mode-bar） -->
   <div id="spModeBanner" class="mode-bar" role="status">
-    <div id="spModeChip" class="mode-chip">设置模式 · 唯一设置归宿</div>
+    <div class="mode-top-row">
+      <div id="spModeChip" class="mode-chip">设置模式 · 唯一设置归宿</div>
+      <button type="button" id="spTopUsagePreview" class="sp-top-usage" title="点击查看 Agent 整理次数与 Token 消耗明细"><span class="usage-preview-text">0 次 · 0 token</span></button>
+    </div>
     <div id="spModeReason" class="mode-reason">当前在主页，侧边栏展示完整设置；切到普通网页时自动变为 Tab List</div>
   </div>
 
@@ -209,6 +212,15 @@
           <span class="delay-custom-hint">支持范围：5 秒 ~ 3600 秒（60 分钟）</span>
         </div>
         <div class="set-row">
+          <label for="autoMinBatch" class="rl">自动整理攒批阈值<small id="autoMinBatchHint">攒够指定新增页数再唤醒 AI，避免单页高频消费（超时 10 分钟兜底）</small></label>
+          <select id="autoMinBatch" class="sel sm" aria-describedby="autoMinBatchHint">
+            <option value="1">满 1 页即触发（默认）</option>
+            <option value="3">攒满 3 页再触发（省 Token）</option>
+            <option value="5">攒满 5 页再触发（更省 Token）</option>
+            <option value="8">攒满 8 页再触发</option>
+          </select>
+        </div>
+        <div class="set-row">
           <span class="rl">紧凑卡片密度</span>
           <label class="switch"><input id="spDensity" type="checkbox" aria-label="紧凑卡片密度"><span class="track"></span></label>
         </div>
@@ -250,6 +262,14 @@
 
       <!-- 6. 分析状态与页脚说明 -->
       <div class="set-group">
+        <div id="spUsageBox" class="usage-box" style="margin-top:0;margin-bottom:8px">
+          <div class="usage-head">
+            <span class="usage-title">Agent 整理与 Token 统计</span>
+            <button id="spUsageResetBtn" class="mini-btn" type="button">重置统计</button>
+          </div>
+          <div id="spUsageGrid" class="usage-metrics"></div>
+          <div id="spUsageSub" class="usage-sub"></div>
+        </div>
         <div id="analysisMeta" class="set-note" role="status">按页面内容生成短标题，已分析结果保存在本地。</div>
         <div class="side-foot">
           开发者模式已加载 · 守护进程 127.0.0.1:8787<br>

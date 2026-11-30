@@ -111,6 +111,13 @@ body.sidepanel {
   border-bottom: 1px solid var(--border);
   background: color-mix(in oklab, var(--blue) 8%, transparent);
 }
+.mode-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
 .mode-chip {
   font-size: 12.5px;
   font-weight: 650;
@@ -118,6 +125,36 @@ body.sidepanel {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-top-usage {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 170px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+  box-shadow: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.sp-top-usage:hover {
+  border-color: var(--blue);
+  color: var(--text);
 }
 .mode-reason {
   font-size: 11px;
@@ -750,12 +787,14 @@ select.sel.sm {
   position: relative;
   min-width: 0;
   max-width: 100%;
+  min-height: 36px;
+  box-sizing: border-box;
   scroll-margin-top: 72px;
   scroll-margin-bottom: 18px;
   transition: none;
 }
 .sp-tabs li.has-fav-row {
-  padding-right: 34px;
+  padding-right: var(--space-sm);
 }
 .sp-tabs li.sp-locate-flash {
   animation: locateTabFlash 1.15s var(--ease-out);
@@ -796,30 +835,28 @@ select.sel.sm {
 }
 .sp-context-label { flex: none; font-size: 11px; color: var(--blue-deep); }
 .sp-visit-age { flex: none; font-size: 10.5px; color: var(--text-3); white-space: nowrap; }
+.sp-tabs li:hover .hibernated-badge,
+.sp-tabs li:focus-within .hibernated-badge,
+.sp-tabs li:hover .sp-context-label,
+.sp-tabs li:focus-within .sp-context-label {
+  display: none;
+}
 .sp-row-ops {
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex;
+  position: static;
+  transform: none;
+  flex: none;
+  margin-left: auto;
+  display: none;
   align-items: center;
   gap: 2px;
-  padding: 2px 2px 2px 10px;
+  padding: 0;
   border-radius: 7px;
-  opacity: 0;
-  pointer-events: none;
+  background: transparent;
 }
 .sp-tabs li:hover .sp-row-ops,
-.sp-tabs li:focus-within .sp-row-ops {
-  opacity: 1;
-  pointer-events: auto;
-  background: linear-gradient(90deg, transparent, var(--hover) 22%, var(--hover));
-}
-.sp-tabs li.active:hover .sp-row-ops,
-.sp-tabs li.active:focus-within .sp-row-ops {
-  background: linear-gradient(90deg, transparent, var(--blue-soft) 22%, var(--blue-soft));
-}
+.sp-tabs li:focus-within .sp-row-ops,
 .sp-tabs li .sp-row-ops.has-fav {
+  display: inline-flex;
   opacity: 1;
   pointer-events: auto;
 }

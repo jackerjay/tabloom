@@ -5,6 +5,7 @@ const DEFAULTS = {
   serviceUrl: 'http://127.0.0.1:8787',
   autoOrganize: false,
   autoOrganizeDelaySeconds: 30,
+  autoOrganizeMinBatch: 1,
   autoOrganizeOnHome: true,
   includePinned: false,
   density: 'comfortable',
@@ -337,6 +338,9 @@ configureActionEntry();
 
 const AUTO_DELAY_MIN_SECONDS = 5;
 const AUTO_DELAY_MAX_SECONDS = 3600;
+const AUTO_MIN_BATCH_MIN = 1;
+const AUTO_MIN_BATCH_MAX = 20;
+const AUTO_BATCH_MAX_WAIT_MS = 10 * 60 * 1000;
 const AUTO_DISCARD_MIN_MINUTES = 5;
 const AUTO_DISCARD_MAX_MINUTES = 43200; // 30 天
 
@@ -346,6 +350,14 @@ function normalizeAutoDelay(value) {
   return Number.isInteger(seconds) && seconds >= AUTO_DELAY_MIN_SECONDS && seconds <= AUTO_DELAY_MAX_SECONDS
     ? seconds
     : DEFAULTS.autoOrganizeDelaySeconds;
+}
+
+function normalizeAutoMinBatch(value) {
+  if (typeof value === 'string' && !/^\d+$/.test(value.trim())) return DEFAULTS.autoOrganizeMinBatch;
+  const n = (typeof value === 'number' || typeof value === 'string') ? Number(String(value).trim()) : NaN;
+  return Number.isInteger(n) && n >= AUTO_MIN_BATCH_MIN && n <= AUTO_MIN_BATCH_MAX
+    ? n
+    : DEFAULTS.autoOrganizeMinBatch;
 }
 
 function normalizeAutoDiscardMinutes(value) {
@@ -362,6 +374,7 @@ async function getSettings() {
     ...DEFAULTS,
     ...(settings || {}),
     autoOrganizeDelaySeconds: normalizeAutoDelay(settings?.autoOrganizeDelaySeconds),
+    autoOrganizeMinBatch: normalizeAutoMinBatch(settings?.autoOrganizeMinBatch),
     autoDiscardEnabled: Boolean(settings?.autoDiscardEnabled),
     autoDiscardMinutes: normalizeAutoDiscardMinutes(settings?.autoDiscardMinutes),
   };
@@ -625,7 +638,7 @@ function extractTabUrlPrefix(rawUrl) {
   }
 }
 
-async function collectContext(target, all, { existing = [], manualNamed = new Map(), locked = new Set(), aggregationRules = [] } = {}) {
+async function collectContext(target, all, { existing = [], manualNamed = new Map(), locked = new Set(), aggregationRules = [], incremental = false } = {}) {
   const bookmarkOf = new Map();
   const folders = [];
   try {
@@ -736,7 +749,7 @@ async function collectContext(target, all, { existing = [], manualNamed = new Ma
           seenU.add(nu);
           return true;
         })
-        .slice(0, 8)
+        .slice(0, incremental ? 3 : 6)
         .map(t => {
           const meta = tabMetaMap[normalizeUrl(t.url)];
           const s = snippetText(snippets.get(t.id));
@@ -744,12 +757,12 @@ async function collectContext(target, all, { existing = [], manualNamed = new Ma
           const idn = compiledAggRules.length ? resolveUrlAggregationIdentity(t.url, compiledAggRules) : null;
           return {
             id: t.id,
-            title: String(meta?.title || t.title || '').replace(/\s+/g, ' ').trim().slice(0, 64),
+            title: String(meta?.title || t.title || '').replace(/\s+/g, ' ').trim().slice(0, 56),
             host,
             urlPrefix,
             ...(idn?.matched ? { aggregationKey: idn.aggregationKey } : {}),
             path: String(path || '').slice(0, 80),
-            ...(meta?.excerpt || meta?.summary || s ? { summary: String(meta?.excerpt || meta?.summary || s).replace(/\s+/g, ' ').trim().slice(0, 88) } : {}),
+            ...(meta?.excerpt || meta?.summary || s ? { summary: String(meta?.excerpt || meta?.summary || s).replace(/\s+/g, ' ').trim().slice(0, 72) } : {}),
           };
         });
       const descParts = [`共 ${members.length} 页`];
@@ -770,7 +783,7 @@ async function collectContext(target, all, { existing = [], manualNamed = new Ma
       };
     })
     .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.tabCount - a.tabCount)
-    .slice(0, 24);
+    .slice(0, incremental ? 14 : 20);
 
   const groupNameById = new Map((existing || []).map(g => [g.id, g.title || '']));
   const snapshotTabs = all
@@ -817,7 +830,7 @@ async function collectContext(target, all, { existing = [], manualNamed = new Ma
       bookmarkPath: bookmarkOf.get(normalizeUrl(active.url)) || null,
       snippet: snippetText(snippets.get(active.id)) || null,
     } : null,
-    bookmarkFolders: folders.slice(0, 40),
+    bookmarkFolders: folders.slice(0, incremental ? 16 : 40),
     bookmarkCount: bookmarkOf.size,
     ...(existingGroupAnchors.length ? { existingGroupAnchors } : {}),
     ...(aggregationRules?.length ? { aggregationRules } : {}),
@@ -871,7 +884,7 @@ async function organize({ apply = false, incremental = false, windowId = null, a
     return { ok: true, empty: true, cleanup, message: incremental ? '没有待整理的新标签页或内容变化' : '没有可整理的网页标签页' };
   }
   const aggRules = Array.isArray(settings.aggregationRules) ? settings.aggregationRules : [];
-  const { enriched, context, snapshotTabs, snapshotGroups } = await collectContext(target, all, { existing, manualNamed, locked, aggregationRules: aggRules });
+  const { enriched, context, snapshotTabs, snapshotGroups } = await collectContext(target, all, { existing, manualNamed, locked, aggregationRules: aggRules, incremental });
   const existingGroupNames = existing
     .filter(g => manualNamed.has(g.id) || locked.has(g.id) || !isGenericDomainGroup(g.title))
     .map(g => g.title);
@@ -895,6 +908,9 @@ async function organize({ apply = false, incremental = false, windowId = null, a
     windowId, incremental, groups: result.groups, source: result.source, cleanup,
     backend: result.backend || null, note: result.note || null, elapsedMs: result.elapsedMs ?? null,
     cache: result.cache || null, tabTitles: Array.isArray(result.tabTitles) ? result.tabTitles : [],
+    agentCalls: result.agentCalls ?? 0,
+    usage: result.usage || null,
+    usageStats: result.usageStats || null,
     aggregationAudit: result.aggregationAudit || null,
     analysisGuards: enriched.map(t => ({ id: t.id, url: t.url, snippet: t.snippet, originalTitle: t.title,
       groupId: target.find(tab => tab.id === t.id).groupId, revision: revisions.get(t.id) })),
@@ -986,8 +1002,30 @@ async function applyOrganizeProposal(proposal, automatic = false) {
     at: Date.now(), applied: proposal.applied, source: proposal.source, backend: proposal.backend,
     groups: proposal.groups.length, tabs: proposal.tabCount, cache: proposal.cache || null,
     titleStats: proposal.titleStats, elapsedMs: proposal.elapsedMs, empty, cleanup: proposal.cleanup || null,
+    agentCalls: proposal.agentCalls ?? 0,
+    usage: proposal.usage || null,
+    usageStats: proposal.usageStats || null,
     aggregationAudit: proposal.aggregationAudit || null,
   } });
+  if (proposal.usageStats) {
+    try { await chrome.storage.local.set({ agentUsageStats: proposal.usageStats }); } catch { /* ignore */ }
+  } else {
+    try {
+      const cur = (await chrome.storage.local.get('agentUsageStats'))?.agentUsageStats || {};
+      const next = {
+        organizeRuns: (Number(cur.organizeRuns) || 0) + 1,
+        aiRuns: (Number(cur.aiRuns) || 0) + (proposal.source === 'ai' ? 1 : 0),
+        cacheOnlyRuns: (Number(cur.cacheOnlyRuns) || 0) + (proposal.source === 'cache' ? 1 : 0),
+        heuristicRuns: (Number(cur.heuristicRuns) || 0) + (proposal.source === 'heuristic' ? 1 : 0),
+        agentCalls: (Number(cur.agentCalls) || 0) + (Number(proposal.agentCalls) || 0),
+        reportedUsageCalls: (Number(cur.reportedUsageCalls) || 0) + (proposal.usage?.totalTokens > 0 ? 1 : 0),
+        tokenTotals: cur.tokenTotals || { inputTokens: 0, cachedInputTokens: 0, cacheCreationInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 0 },
+        lastRun: { at: Date.now(), mode: 'organize', source: proposal.source || 'heuristic', backend: proposal.backend || null, agentCalls: proposal.agentCalls ?? 0, usage: proposal.usage || null },
+      };
+      proposal.usageStats = next;
+      await chrome.storage.local.set({ agentUsageStats: next });
+    } catch { /* ignore */ }
+  }
   if (snapshot) await pushHistory({ source: proposal.source, backend: proposal.backend,
     windowId: proposal.windowId, tabCount: proposal.tabCount, groups: proposal.groups, snapshot });
   return { ok: true, ...proposal, empty, ...(message ? { message } : {}) };
@@ -2449,10 +2487,15 @@ async function postSuggestionEndpoint(settings, pathname, payload, timeoutMs = 1
     });
     const data = await res.json().catch(() => null);
     if (res.ok && data?.ok && Array.isArray(data.suggestions)) {
+      if (data.usageStats) {
+        try { await chrome.storage.local.set({ agentUsageStats: data.usageStats }); } catch { /* ignore */ }
+      }
       return {
         ok: true,
         source: data.source || 'ai',
         backend: data.backend || null,
+        usage: data.usage || null,
+        usageStats: data.usageStats || null,
         suggestions: data.suggestions,
       };
     }
@@ -3535,6 +3578,7 @@ function openPageSearch(sourceTab = null, { toggle = false, sideOpenAttempt = nu
       let focused;
       try { focused = await callPageBridge(record, 'focus'); } catch { /* Lost document. */ }
       if (focused?.ok) {
+        if (typeof focused.osDark === 'boolean') chrome.storage.local?.set?.({ osPrefersDark: focused.osDark })?.catch?.(() => {});
         await clearPendingSideSearch(tab.windowId);
         pageSearchNotify({ type: 'page-search-focus', nonce: record.nonce, targetTabId: tab.id });
         return { ok: true, reused: true, embedded: true, sourceWindowId: tab.windowId, currentTabId: tab.id };
@@ -3549,7 +3593,9 @@ function openPageSearch(sourceTab = null, { toggle = false, sideOpenAttempt = nu
         topDocumentId, frameId: null, documentId: null, createdAt: Date.now() };
       records[tab.id] = record;
       await savePageSearchRecords(records); // iframe may handshake as soon as it is appended.
-      if (!(await callPageBridge(record, 'open'))?.ok) throw new Error('页面浮层注入失败');
+      const opened = await callPageBridge(record, 'open');
+      if (!opened?.ok) throw new Error('页面浮层注入失败');
+      if (typeof opened.osDark === 'boolean') chrome.storage.local?.set?.({ osPrefersDark: opened.osDark })?.catch?.(() => {});
       await clearPendingSideSearch(tab.windowId);
       return { ok: true, embedded: true, sourceWindowId: tab.windowId, currentTabId: tab.id };
     } catch (error) {
@@ -3882,6 +3928,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return await upsertAggregationRulesBatch(msg.items || []);
       case 'rule-optimization-hints':
         return await computeRuleOptimizationHints({ windowId: msg.windowId ?? null });
+      case 'usage-stats': {
+        const settings = await getSettings();
+        const base = safeLocalServiceUrl(settings.serviceUrl);
+        try {
+          const res = await fetch(`${base}/usage`, { signal: AbortSignal.timeout(4000) });
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.usageStats) {
+            await chrome.storage.local.set({ agentUsageStats: data.usageStats });
+            return { ok: true, usageStats: data.usageStats };
+          }
+        } catch { /* fall back to local cache when offline */ }
+        const { agentUsageStats } = await chrome.storage.local.get('agentUsageStats');
+        return { ok: true, usageStats: agentUsageStats || null, cached: true };
+      }
+      case 'usage-stats-reset': {
+        const settings = await getSettings();
+        const base = safeLocalServiceUrl(settings.serviceUrl);
+        let nextStats = null;
+        try {
+          const res = await fetch(`${base}/usage/reset`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}',
+            signal: AbortSignal.timeout(5000),
+          });
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.usageStats) nextStats = data.usageStats;
+        } catch { /* offline reset clears local cache */ }
+        await chrome.storage.local.set({ agentUsageStats: nextStats });
+        return { ok: true, usageStats: nextStats };
+      }
       case 'favorite-list':
         return { ok: true, favorites: await readPinnedFavorites() };
       case 'favorite-toggle':
@@ -4022,7 +4099,7 @@ async function seedAutoTabs(settings, tabs, normals) {
     live.add(String(tab.id));
     const old = autoState.tabs[tab.id];
     if ((!old && tab.groupId === -1) || (old && old.url !== tab.url)) {
-      autoState.tabs[tab.id] = { windowId: tab.windowId, url: tab.url, dirty: true, revision: (old?.revision || 0) + 1 };
+      autoState.tabs[tab.id] = { windowId: tab.windowId, url: tab.url, dirty: true, revision: (old?.revision || 0) + 1, queuedAt: Date.now() };
       discovered.add(tab.windowId);
     } else if (old) old.windowId = tab.windowId;
   }
@@ -4085,7 +4162,7 @@ async function queueAutoTab(tab, { contentSignal = null, loadStatus = null } = {
     const old = autoState.tabs[tab.id];
     if (contentSignal != null && old?.dirty && old.contentSignal === contentSignal) return;
     autoState.tabs[tab.id] = { windowId: tab.windowId, url: tab.url, dirty: true,
-      revision: (old?.revision || 0) + 1, ...(contentSignal != null ? { contentSignal } : {}) };
+      revision: (old?.revision || 0) + 1, queuedAt: old?.dirty && old.queuedAt ? old.queuedAt : Date.now(), ...(contentSignal != null ? { contentSignal } : {}) };
     await armAuto(tab.windowId, settings);
     await persistAuto();
   });
@@ -4114,8 +4191,10 @@ async function reconfigureAuto(changes, area) {
   if (after.autoOrganizeDelaySeconds !== undefined && after.autoOrganizeDelaySeconds !== normalized) {
     await chrome.storage.sync.set({ settings: { ...after, autoOrganizeDelaySeconds: normalized } });
   }
+  const normalizedMinBatch = normalizeAutoMinBatch(after.autoOrganizeMinBatch);
   if (!!before.autoOrganize === !!after.autoOrganize
-      && normalizeAutoDelay(before.autoOrganizeDelaySeconds) === normalized) return;
+      && normalizeAutoDelay(before.autoOrganizeDelaySeconds) === normalized
+      && normalizeAutoMinBatch(before.autoOrganizeMinBatch) === normalizedMinBatch) return;
   await withAutoState(async () => {
     const settings = await getSettings();
     await clearAutoAlarms();
@@ -4135,8 +4214,21 @@ async function runAutoWindow(windowId) {
     const settings = await getSettings();
     const win = autoWindow(windowId);
     if (!settings.autoOrganize || win.dueAt == null || win.attempts >= AUTO_MAX_ATTEMPTS) return false;
-    if (!Object.values(autoState.tabs).some(t => t.windowId === windowId && t.dirty)) {
+    const dirtyRows = Object.values(autoState.tabs).filter(t => t.windowId === windowId && t.dirty);
+    if (!dirtyRows.length) {
       win.dueAt = null; await persistAuto(); return false;
+    }
+    const minBatch = normalizeAutoMinBatch(settings.autoOrganizeMinBatch);
+    if (minBatch > 1 && dirtyRows.length < minBatch) {
+      const oldestQueuedAt = dirtyRows.reduce((min, t) => Math.min(min, Number(t.queuedAt) || Date.now()), Date.now());
+      const deadlineAt = oldestQueuedAt + AUTO_BATCH_MAX_WAIT_MS;
+      if (Date.now() < deadlineAt) {
+        const nextWhen = Math.max(Date.now() + 5000, deadlineAt);
+        win.dueAt = nextWhen;
+        await chrome.alarms.create(alarmName(windowId), { when: nextWhen });
+        await persistAuto();
+        return false;
+      }
     }
     generation = win.generation;
     win.dueAt = null; win.attempts++; win.inFlight = true;

@@ -37,6 +37,7 @@
       <div class="conn">
         <span class="conn-state">守护服务已连接</span>
         <span class="conn-sep"><span id="health" class="pill">检测中…</span></span>
+        <span class="conn-sep conn-usage-seg"><button type="button" id="topUsageTrigger" class="conn-usage-btn" title="点击查看 Agent 整理次数与 Token 消耗明细"><span class="usage-dot" aria-hidden="true"></span><span id="topUsagePreview" class="usage-preview-text">0 次 · 0 token</span></button></span>
         <span class="conn-sep conn-last-seg"><span id="topLastRun">上次整理 --</span></span>
       </div>
       <div class="clock visually-hidden" aria-hidden="true">
@@ -60,6 +61,12 @@
       <section class="hero-section" aria-labelledby="homeTitle">
         <h1 id="homeTitle">工作标签</h1>
         <p class="lede"><span id="ledeTabs">0</span> 个标签已由 AI 归入 <span id="ledeGroups">0</span> 个分组 · <b>新开重复标签已开启自动拦截跳转</b></p>
+        <div class="hero-usage-wrap">
+          <button type="button" id="heroUsagePreview" class="hero-usage-pill" title="点击查看 Agent 整理次数与 Token 消耗明细">
+            <span class="usage-dot" aria-hidden="true"></span>
+            <span class="hero-usage-text">Agent 整理 0 次 · 累计 0 token</span>
+          </button>
+        </div>
 
         <form id="workspaceSearch" class="search-wrap" role="search">
           <label class="visually-hidden" for="searchProvider">搜索来源</label>
@@ -103,6 +110,8 @@
             <span class="stat"><b id="st-groups">0</b><i>分组</i></span>
             <span class="stat"><b id="st-dups">0</b><i>存量重复</i></span>
             <span class="stat"><b id="st-wins">0</b><i>窗口</i></span>
+            <span class="stat stat-usage" id="stAgentStat" role="button" tabindex="0" title="点击查看 Agent 整理次数与 Token 消耗明细"><b id="st-org-runs">0</b><i>次整理</i></span>
+            <span class="stat stat-usage" id="stTokenStat" role="button" tabindex="0" title="点击查看 Agent 整理次数与 Token 消耗明细"><b id="st-tokens">0</b><i>Token</i></span>
             <span class="last">
               <span id="lastRun">上次整理 --</span>
               <span id="contextStatus" class="last-sub"></span>
@@ -276,6 +285,14 @@
             <select id="model" class="sel"><option>加载中…</option></select>
           </div>
           <div id="model-meta" class="set-note"></div>
+          <div id="homeUsageBox" class="usage-box">
+            <div class="usage-head">
+              <span class="usage-title">Agent 整理与 Token 统计</span>
+              <button id="homeUsageResetBtn" class="mini-btn" type="button">重置统计</button>
+            </div>
+            <div id="homeUsageGrid" class="usage-metrics"></div>
+            <div id="homeUsageSub" class="usage-sub"></div>
+          </div>
         </section>
 
         <section class="set-group">
@@ -394,6 +411,15 @@
             <button id="autoDelayCustomApply" class="mini-btn primary" type="button">应用</button>
             <button id="autoDelayCustomCancel" class="mini-btn" type="button">取消</button>
             <span class="delay-custom-hint">支持范围：5 秒 ~ 3600 秒（60 分钟）</span>
+          </div>
+          <div class="set-row">
+            <label class="rl" for="autoMinBatch">自动整理攒批阈值<small id="autoMinBatchHint">攒够指定新增页数再唤醒 AI，避免单页高频消费（超时 10 分钟兜底）</small></label>
+            <select id="autoMinBatch" class="sel sm" aria-describedby="autoMinBatchHint">
+              <option value="1">满 1 页即触发（默认）</option>
+              <option value="3">攒满 3 页再触发（省 Token）</option>
+              <option value="5">攒满 5 页再触发（更省 Token）</option>
+              <option value="8">攒满 8 页再触发</option>
+            </select>
           </div>
           <div class="set-row">
             <span class="rl">打开首页时自动整理未分组标签</span>

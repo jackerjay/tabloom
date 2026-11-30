@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
 import { AnalysisCache, CACHE_TTL_MS, CACHE_MAX_ENTRIES } from '../server/analysis-cache.mjs';
+import { AgentUsageStats, normalizeTokenUsage, sumTokenUsage } from '../server/usage-stats.mjs';
 import {
   auditGroupAggregation,
   buildBatchPrefixClusters,
@@ -22,7 +23,9 @@ import {
   inferTabContentTopic,
   isGenericDomainGroupName,
   normalizeAggregationRules,
+  preRouteIncrementalTabs,
   resolveTabAggregationIdentity,
+  selectRelevantAnchors,
   suggestLabelForTabs,
 } from '../server/tab-intelligence.mjs';
 
@@ -46,7 +49,8 @@ function harness({ file = path.join(root, `cache-${++nextFile}.json`), kind = 'a
   baseUrl = 'http://mock.invalid', respond = text => answer(text), Cache = AnalysisCache } = {}) {
   const prompts = [], requests = [], clients = [];
   let config = `model = "${model}"\nopenai_base_url = "http://mock-gateway.invalid"\n`;
-  const env = { TAB_ANALYSIS_CACHE_FILE: file,
+  const statsFile = path.join(root, `usage-${nextFile}.json`);
+  const env = { TAB_ANALYSIS_CACHE_FILE: file, TAB_USAGE_STATS_FILE: statsFile,
     ...(kind === 'acp' ? { ACP_COMMAND: 'mock-acp' } : {}),
     ...(kind === 'http' ? { LLM_BASE_URL: baseUrl, LLM_API: 'openai', LLM_MODEL: model } : {}) };
   class MockAcpClient {
@@ -57,9 +61,10 @@ function harness({ file = path.join(root, `cache-${++nextFile}.json`), kind = 'a
     close() { this.dead = true; }
   }
   const context = vm.createContext({ URL, AbortController, createHash, AnalysisCache: Cache,
+    AgentUsageStats, normalizeTokenUsage, sumTokenUsage,
     auditGroupAggregation, buildBatchPrefixClusters, buildWhitelistSuggestions, clusterTabsByContentTheme, consolidateAndAuditGroups,
     distillGroupProfiles, extractSystemTokens, extractUrlProfile, inferTabContentTopic, isGenericDomainGroupName,
-    normalizeAggregationRules, resolveTabAggregationIdentity, suggestLabelForTabs,
+    normalizeAggregationRules, preRouteIncrementalTabs, resolveTabAggregationIdentity, selectRelevantAnchors, suggestLabelForTabs,
     AcpClient: MockAcpClient, path, os, fileURLToPath, setTimeout, clearTimeout,
     console: { log() {}, error() {} }, process: { env, pid: process.pid },
     existsSync: filename => kind === 'acp' && (filename.endsWith('/.codex-home/config.toml') || filename.endsWith('/.codex-home')),
@@ -462,6 +467,74 @@ test('validateTitle rejects bare generic placeholders while preserving role-spec
     assert.equal(h.api.validateTitle(bare, sample, 'zh'), null, `expected bare title "${bare}" to be rejected`);
   }
   assert.equal(h.api.validateTitle('ConfigSys prod 命名空间', sample, 'zh'), 'ConfigSys prod 命名空间');
+});
+
+test('HTTP organize records agentCalls and token usage on miss and zero tokens on full cache hit', async () => {
+  const usageFile = path.join(root, `usage-http-${++nextFile}.json`);
+  const env = { TAB_ANALYSIS_CACHE_FILE: path.join(root, `cache-http-${++nextFile}.json`), TAB_USAGE_STATS_FILE: usageFile,
+    LLM_BASE_URL: 'http://mock.invalid', LLM_API: 'openai', LLM_MODEL: 'mock-tok' };
+  const context = vm.createContext({ URL, AbortController, createHash, AnalysisCache,
+    AgentUsageStats, normalizeTokenUsage, sumTokenUsage,
+    auditGroupAggregation, buildBatchPrefixClusters, buildWhitelistSuggestions, clusterTabsByContentTheme, consolidateAndAuditGroups,
+    distillGroupProfiles, evaluateWhitelistPatternAgainstTabs, extractSystemTokens, extractUrlProfile, inferTabContentTopic, isGenericDomainGroupName,
+    normalizeAggregationRules, preRouteIncrementalTabs, resolveTabAggregationIdentity, selectRelevantAnchors, suggestLabelForTabs,
+    AcpClient: class {}, path, os, fileURLToPath, setTimeout, clearTimeout,
+    console: { log() {}, error() {} }, process: { env, pid: process.pid },
+    existsSync: () => false, readFileSync: () => '', writeFileSync: () => {},
+    fetch: async url => {
+      if (url.endsWith('/v1/models')) return { ok: true, status: 200, text: async () => JSON.stringify({ data: [{ id: 'mock-tok' }] }) };
+      if (url.endsWith('/v1/chat/completions')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ groups: [{ name: '开发调试', color: 'blue', tabIds: [11, 12] }], tabTitles: [{ id: 11, title: '接口调试工具' }, { id: 12, title: '本地构建日志' }] }) } }],
+            usage: { prompt_tokens: 1200, completion_tokens: 90, total_tokens: 1290, prompt_tokens_details: { cached_tokens: 400 } },
+          }),
+        };
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    },
+  });
+  vm.runInContext(offlineSource + '\nglobalThis.api = { organize };', context);
+  const sampleTabs = [
+    { id: 11, title: 'Debug', url: 'https://example.test/debug', snippet: 'HTTP request debugging console and trace viewer' },
+    { id: 12, title: 'Logs', url: 'https://example.test/logs', snippet: 'Build pipeline stderr logs and test duration' },
+  ];
+  const first = await context.api.organize({ tabs: sampleTabs });
+  assert.equal(first.status, 200);
+  assert.equal(first.json.agentCalls, 1);
+  assert.equal(first.json.usage.totalTokens, 1290);
+  assert.equal(first.json.usage.cachedInputTokens, 400);
+  assert.equal(first.json.usageStats.organizeRuns, 1);
+  assert.equal(first.json.usageStats.aiOrganizeRuns, 1);
+  assert.equal(first.json.usageStats.tokens.totalTokens, 1290);
+
+  const second = await context.api.organize({ tabs: sampleTabs });
+  assert.equal(second.status, 200);
+  assert.equal(second.json.agentCalls, 0);
+  assert.equal(second.json.usage, null);
+  assert.equal(second.json.usageStats.organizeRuns, 2);
+  assert.equal(second.json.usageStats.cacheOnlyRuns, 1);
+  assert.equal(second.json.usageStats.tokens.totalTokens, 1290);
+
+  const preRouted = await context.api.organize({
+    mode: 'incremental',
+    tabs: [{ id: 99, title: 'ConfigSys', url: 'https://console.example.com/deploy/config/namespace/shop.promo.new', snippet: 'ConfigSys new config' }],
+    context: {
+      existingGroupAnchors: [{
+        name: 'ConfigSys 发布',
+        pinned: true,
+        topPrefixes: [{ prefix: 'console.example.com/deploy/config', count: 3 }],
+        samples: [],
+      }],
+    },
+  });
+  assert.equal(preRouted.status, 200);
+  assert.equal(preRouted.json.preRoutedCount, 1);
+  assert.equal(preRouted.json.agentCalls, 0);
+  assert.equal(preRouted.json.groups[0].name, 'ConfigSys 发布');
+  assert.equal(preRouted.json.usageStats.tokens.totalTokens, 1290);
 });
 
 let passed = 0;

@@ -26,6 +26,7 @@ const isNativeGroup = group => Number.isInteger(group?.id) && group.id >= 0;
 let tablistDeckOpen = false;
 let lastRenderedOnHome = null;
 let autoDelayCtrl = null;
+let autoMinBatchCtrl = null;
 let autoDiscardCtrl = null;
 let tabMeta = {};
 let lockedGroupIds = new Set();
@@ -715,6 +716,26 @@ async function updateLastRun() {
   renderLastRunSuffix(lastRunCache);
 }
 
+function paintSidepanelUsageStats(stats) {
+  if (typeof renderAgentUsageBox !== 'function') return;
+  renderAgentUsageBox(stats, {
+    topPreviewEl: $('spTopUsagePreview'),
+    gridEl: $('spUsageGrid'),
+    subEl: $('spUsageSub'),
+    resetBtn: $('spUsageResetBtn'),
+  });
+}
+
+async function refreshSidepanelUsageStats() {
+  try {
+    const cached = await chrome.storage?.local?.get?.('agentUsageStats');
+    if (cached?.agentUsageStats) paintSidepanelUsageStats(cached.agentUsageStats);
+  } catch { /* ignore */ }
+  const res = await chrome.runtime.sendMessage({ type: 'usage-stats' }).catch(() => null);
+  if (res?.usageStats) paintSidepanelUsageStats(res.usageStats);
+  else paintSidepanelUsageStats(null);
+}
+
 async function refresh() {
   const revision = ++refreshRevision;
   try {
@@ -986,8 +1007,8 @@ if ($('autoDiscardEnabled')) {
 
 async function updateDupUI() {
   const [cnt, st] = await Promise.all([
-    chrome.runtime.sendMessage({ type: 'dup-count', windowId }),
-    chrome.runtime.sendMessage({ type: 'dedup-state' }),
+    chrome.runtime.sendMessage({ type: 'dup-count', windowId }).catch(() => null),
+    chrome.runtime.sendMessage({ type: 'dedup-state' }).catch(() => null),
   ]);
   const badge = $('dupCount');
   badge.textContent = cnt?.count ?? 0;
@@ -1111,6 +1132,8 @@ $('regroup').onclick = async () => {
     if (res?.ok) {
       const summary = analysisSummary(res);
       if (summary) $('analysisMeta').textContent = summary;
+      if (res.usageStats) paintSidepanelUsageStats(res.usageStats);
+      else refreshSidepanelUsageStats();
       toast(res.empty ? res.message : `整理完成：${res.groups?.length ?? 0} 组`, res.empty ? 'info' : 'ok');
       refreshCleanupAdvice();
     } else {
@@ -1363,6 +1386,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     $('autoOrganize').checked = !!next.autoOrganize;
     if (autoDelayCtrl) autoDelayCtrl.setValue(next.autoOrganizeDelaySeconds);
     else paintAutoDelay($('autoDelay'), next.autoOrganizeDelaySeconds);
+    if (autoMinBatchCtrl) autoMinBatchCtrl.setValue(next.autoOrganizeMinBatch);
     if ($('autoDiscardEnabled')) $('autoDiscardEnabled').checked = !!next.autoDiscardEnabled;
     if (autoDiscardCtrl) autoDiscardCtrl.setValue(next.autoDiscardMinutes);
     else if (typeof paintAutoDiscard === 'function' && $('autoDiscardMinutes')) paintAutoDiscard($('autoDiscardMinutes'), next.autoDiscardMinutes);
@@ -1405,6 +1429,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.pinnedFavorites) {
     pinnedFavorites = Array.isArray(changes.pinnedFavorites.newValue) ? changes.pinnedFavorites.newValue : [];
     paint();
+  }
+  if (area === 'local' && changes.agentUsageStats) {
+    paintSidepanelUsageStats(changes.agentUsageStats.newValue || null);
   }
 });
 
@@ -1475,6 +1502,16 @@ deckToggle.onclick = () => setDeck($('deck').classList.contains('hidden'));
   } else {
     paintAutoDelay($('autoDelay'), settings?.autoOrganizeDelaySeconds);
   }
+  if ($('autoMinBatch') && typeof initAutoMinBatchControl === 'function') {
+    autoMinBatchCtrl = initAutoMinBatchControl({
+      selectEl: $('autoMinBatch'),
+      initialValue: settings?.autoOrganizeMinBatch,
+      onSave: async minBatch => {
+        const { settings: cur } = await chrome.storage.sync.get('settings');
+        await chrome.storage.sync.set({ settings: { ...(cur || {}), autoOrganizeMinBatch: minBatch } });
+      },
+    });
+  }
   if ($('autoDiscardEnabled')) $('autoDiscardEnabled').checked = !!settings?.autoDiscardEnabled;
   if ($('autoDiscardMinutes') && typeof initAutoDiscardControl === 'function') {
     autoDiscardCtrl = initAutoDiscardControl({
@@ -1507,6 +1544,21 @@ deckToggle.onclick = () => setDeck($('deck').classList.contains('hidden'));
     if (updateCtrl?.attemptWake) await updateCtrl.attemptWake();
   };
   refreshHealthPill($('health'), { onStartRequest: wakeFromPill });
+  refreshSidepanelUsageStats();
+  if ($('spUsageResetBtn')) {
+    $('spUsageResetBtn').onclick = async () => {
+      const res = await chrome.runtime.sendMessage({ type: 'usage-stats-reset' }).catch(() => null);
+      paintSidepanelUsageStats(res?.usageStats || null);
+      toast('已清空本地 Agent 整理与 Token 统计', 'info');
+    };
+  }
+  if ($('spTopUsagePreview')) {
+    $('spTopUsagePreview').onclick = () => {
+      if (document.body?.dataset?.spMode === 'tablist') setDeck(true, false);
+      $('spUsageBox')?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    };
+  }
+  document.addEventListener?.('tt-usage-stats', e => paintSidepanelUsageStats(e.detail || null));
   refreshPanelSearchShortcut();
   refreshSidepanelRuleHints();
   modelCtrl = await initModelSelect($('model'), {
@@ -1544,6 +1596,7 @@ deckToggle.onclick = () => setDeck($('deck').classList.contains('hidden'));
     refresh();
     refreshCleanupAdvice();
     refreshArchives();
+    refreshSidepanelUsageStats();
     refreshHealthPill($('health'), { onStartRequest: wakeFromPill });
   });
 })();

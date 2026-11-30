@@ -80,6 +80,7 @@ function initGroupFlow() {
 let sortableInstances = [];
 let isDraggingSort = false;
 let autoDelayCtrl = null;
+let autoMinBatchCtrl = null;
 let autoDiscardCtrl = null;
 let tabMeta = {};
 let lockedGroups = new Set();
@@ -244,23 +245,31 @@ async function buildScopeOptions() {
   }
 }
 
+const rpcQuick = (msg, ms = 2000) => Promise.race([
+  Promise.resolve().then(() => rpc(msg)).catch(() => null),
+  new Promise(resolve => setTimeout(() => resolve(null), ms)),
+]);
+
 async function loadData() {
   const revision = ++loadRevision;
-  const wins = await chrome.windows.getAll();
-  const cur = await chrome.windows.getCurrent();
+  const [wins, cur] = await Promise.all([
+    chrome.windows.getAll(),
+    chrome.windows.getCurrent(),
+  ]);
   const targets = scope === 'all' ? wins : wins.filter(w => w.id === scope);
-  const out = [];
-  for (const w of targets) {
-    const [tabs, groups] = await Promise.all([
-      chrome.tabs.query({ windowId: w.id }),
-      chrome.tabGroups.query({ windowId: w.id }),
-    ]);
-    groups.sort((a, b) => Math.min(...tabs.filter(t => t.groupId === a.id).map(t => t.index)) - Math.min(...tabs.filter(t => t.groupId === b.id).map(t => t.index)));
-    out.push({ windowId: w.id, focused: w.focused, tabs, groups });
-  }
+  const out = (await Promise.all(targets.map(async w => {
+    try {
+      const [tabs, groups] = await Promise.all([
+        chrome.tabs.query({ windowId: w.id }),
+        chrome.tabGroups.query({ windowId: w.id }),
+      ]);
+      groups.sort((a, b) => Math.min(...tabs.filter(t => t.groupId === a.id).map(t => t.index)) - Math.min(...tabs.filter(t => t.groupId === b.id).map(t => t.index)));
+      return { windowId: w.id, focused: w.focused, tabs, groups };
+    } catch { return null; }
+  }))).filter(Boolean);
   const [duplicates, context, localMeta, sessionVisits] = await Promise.all([
-    rpc({ type: 'dup-count', windowId: scope === 'all' ? null : scope }),
-    rpc({ type: 'active-work-tab', windowId: scope === 'all' ? null : scope }).catch(() => null),
+    rpcQuick({ type: 'dup-count', windowId: scope === 'all' ? null : scope }),
+    rpcQuick({ type: 'active-work-tab', windowId: scope === 'all' ? null : scope }),
     chrome.storage.local?.get?.(['tabMetaCache', 'lockedGroupIds', 'manualNamedGroups', 'manualTabTitles', 'pinnedFavorites']).catch(() => ({})) || Promise.resolve({}),
     chrome.storage.session?.get?.('recentTabVisits').catch(() => ({})) || Promise.resolve({}),
   ]);
@@ -700,6 +709,31 @@ async function updateLastRun() {
   }
 }
 
+function paintUsageStats(stats) {
+  if (typeof renderAgentUsageBox !== 'function') return;
+  renderAgentUsageBox(stats, {
+    runsEl: $('st-org-runs'),
+    tokensEl: $('st-tokens'),
+    wrapRunsEl: $('stAgentStat'),
+    wrapTokensEl: $('stTokenStat'),
+    topPreviewEl: $('topUsageTrigger'),
+    heroPreviewEl: $('heroUsagePreview'),
+    gridEl: $('homeUsageGrid'),
+    subEl: $('homeUsageSub'),
+    resetBtn: $('homeUsageResetBtn'),
+  });
+}
+
+async function refreshUsageStats() {
+  try {
+    const cached = await chrome.storage?.local?.get?.('agentUsageStats');
+    if (cached?.agentUsageStats) paintUsageStats(cached.agentUsageStats);
+  } catch { /* ignore */ }
+  const res = await rpc({ type: 'usage-stats' }).catch(() => null);
+  if (res?.usageStats) paintUsageStats(res.usageStats);
+  else paintUsageStats(null);
+}
+
 function visibleNativeGroups() {
   return data.windows.flatMap(w => w.groups.filter(g => Number.isInteger(g.id) && g.id >= 0 && w.tabs.some(t => t.groupId === g.id && matches(t)))
     .map(group => ({ ...group, tabs: w.tabs.filter(t => t.groupId === group.id) })));
@@ -814,7 +848,7 @@ function paint() {
   renderWhitelistChips($('wlList'));
   renderWhitelistChips($('settingsWlList'));
   renderAggRuleChips($('settingsAggRuleList'));
-  rpc({ type: 'dedup-state' }).then(st => $('dedupUndo').classList.toggle('hidden', !st?.undoCount));
+  rpc({ type: 'dedup-state' }).then(st => $('dedupUndo').classList.toggle('hidden', !st?.undoCount)).catch(() => {});
 
   destroySortables();
   const root = $('windows');
@@ -1126,8 +1160,24 @@ async function runOrganize({ windowId = null, incremental = false } = {}) {
     const rows = results.map(result => result[field]).filter(Boolean);
     if (rows.length) combined[field] = Object.fromEntries((field === 'titleStats' ? ['updated', 'unchanged', 'skipped'] : ['hits', 'misses']).map(key => [key, rows.reduce((sum, row) => sum + (Number(row[key]) || 0), 0)]));
   }
+  const agentCallsSum = results.reduce((sum, r) => sum + (Number(r.agentCalls) || 0), 0);
+  if (agentCallsSum > 0 || results.some(r => r.source === 'ai')) {
+    combined.agentCalls = agentCallsSum;
+    combined.source = results.find(r => r.source)?.source;
+  }
+  const usageRows = results.map(r => r.usage).filter(Boolean);
+  if (usageRows.length) {
+    combined.usage = {
+      inputTokens: usageRows.reduce((s, u) => s + (Number(u.inputTokens) || 0), 0),
+      cachedInputTokens: usageRows.reduce((s, u) => s + (Number(u.cachedInputTokens) || 0), 0),
+      outputTokens: usageRows.reduce((s, u) => s + (Number(u.outputTokens) || 0), 0),
+      totalTokens: usageRows.reduce((s, u) => s + (Number(u.totalTokens) || 0), 0),
+    };
+  }
   const summary = analysisSummary(combined);
   if (summary) feedback.push(summary);
+  const latestUsageStats = [...results].reverse().find(r => r.usageStats)?.usageStats;
+  if (latestUsageStats) paintUsageStats(latestUsageStats);
   if (feedback.length) $('contextStatus').textContent = feedback.join(' ');
   if (failMsg) toast(`${okCount ? '部分完成' : '整理失败'}：${failMsg}`, 'err');
   else if (!okCount) toast(results.find(result => result.message)?.message || '没有需要整理的标签', 'info');
@@ -1822,6 +1872,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     $('autoOrganize').checked = !!s.autoOrganize;
     if (autoDelayCtrl) autoDelayCtrl.setValue(s.autoOrganizeDelaySeconds);
     else paintAutoDelay($('autoDelay'), s.autoOrganizeDelaySeconds);
+    if (autoMinBatchCtrl) autoMinBatchCtrl.setValue(s.autoOrganizeMinBatch);
     if ($('autoDiscardEnabled')) $('autoDiscardEnabled').checked = !!s.autoDiscardEnabled;
     if (autoDiscardCtrl) autoDiscardCtrl.setValue(s.autoDiscardMinutes);
     else if (typeof paintAutoDiscard === 'function' && $('autoDiscardMinutes')) paintAutoDiscard($('autoDiscardMinutes'), s.autoDiscardMinutes);
@@ -1864,6 +1915,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     pinnedFavorites = Array.isArray(changes.pinnedFavorites.newValue) ? changes.pinnedFavorites.newValue : [];
     paint();
   }
+  if (area === 'local' && changes.agentUsageStats) {
+    paintUsageStats(changes.agentUsageStats.newValue || null);
+  }
   if (area === 'session' && changes.activeWorkTabs) scheduleReload();
   if (area === 'session' && changes.lastCleanupAdvice) renderCleanupAdvice(changes.lastCleanupAdvice.newValue);
   if (area === 'session' && changes.lastInterceptedDup) renderInterceptedDup(changes.lastInterceptedDup.newValue);
@@ -1878,8 +1932,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 (async function init() {
   if (await homeEntryReady) return;
-  const { settings: s } = await chrome.storage.sync.get('settings');
-  settings = s || {};
+  try {
+    const { settings: s } = await chrome.storage.sync.get('settings');
+    settings = s || {};
+  } catch { settings = {}; }
   $('autoOrganize').checked = !!settings.autoOrganize;
   if (typeof initAutoDelayControl === 'function') {
     autoDelayCtrl = initAutoDelayControl({
@@ -1895,6 +1951,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
   } else {
     paintAutoDelay($('autoDelay'), settings.autoOrganizeDelaySeconds);
   }
+  if ($('autoMinBatch') && typeof initAutoMinBatchControl === 'function') {
+    autoMinBatchCtrl = initAutoMinBatchControl({
+      selectEl: $('autoMinBatch'),
+      initialValue: settings.autoOrganizeMinBatch,
+      onSave: minBatch => saveSettings({ autoOrganizeMinBatch: minBatch }),
+    });
+  }
   if ($('autoDiscardEnabled')) $('autoDiscardEnabled').checked = !!settings.autoDiscardEnabled;
   if ($('autoDiscardMinutes') && typeof initAutoDiscardControl === 'function') {
     autoDiscardCtrl = initAutoDiscardControl({
@@ -1908,7 +1971,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
       onSave: mins => saveSettings({ autoDiscardMinutes: mins }),
     });
   }
-  const { lastRun, lastCleanupAdvice, lastInterceptedDup } = await chrome.storage.session.get(['lastRun', 'lastCleanupAdvice', 'lastInterceptedDup']);
+  const { lastRun, lastCleanupAdvice, lastInterceptedDup } = await chrome.storage.session.get(['lastRun', 'lastCleanupAdvice', 'lastInterceptedDup']).catch(() => ({}));
   if (lastCleanupAdvice) renderCleanupAdvice(lastCleanupAdvice);
   if (lastInterceptedDup) renderInterceptedDup(lastInterceptedDup);
   const summary = analysisSummary(lastRun);
@@ -1919,8 +1982,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if ($('showPageSearchPill')) $('showPageSearchPill').checked = settings.showPageSearchPill !== false;
   document.body.classList.toggle('compact', settings.density === 'compact');
 
-  await buildScopeOptions();
-  await reload();
+  await buildScopeOptions().catch(() => {});
+  await reload().catch(() => {});
   refreshOps();
   let updateCtrl = null;
   let modelCtrl = null;
@@ -1931,6 +1994,23 @@ chrome.storage.onChanged.addListener((changes, area) => {
     }
   };
   refreshHealthPill($('health'), { onStartRequest: wakeFromPill });
+  refreshUsageStats();
+  if ($('homeUsageResetBtn')) {
+    $('homeUsageResetBtn').onclick = async () => {
+      const res = await rpc({ type: 'usage-stats-reset' }).catch(() => null);
+      paintUsageStats(res?.usageStats || null);
+      toast('已清空本地 Agent 整理与 Token 统计', 'info');
+    };
+  }
+  for (const statBtn of [$('stAgentStat'), $('stTokenStat'), $('topUsageTrigger'), $('heroUsagePreview')]) {
+    if (!statBtn) continue;
+    const open = () => $('openSettings')?.click?.();
+    statBtn.onclick = open;
+    if (statBtn.tagName !== 'BUTTON') {
+      statBtn.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
+    }
+  }
+  document.addEventListener('tt-usage-stats', e => paintUsageStats(e.detail || null));
   refreshSearchShortcut();
   refreshBookmarkIndexStatus();
   refreshRuleHintsUI();
@@ -1969,6 +2049,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     paint();
     refreshOps();
     refreshCleanupAdvice();
+    refreshUsageStats();
     refreshHealthPill($('health'), { onStartRequest: wakeFromPill });
   });
 

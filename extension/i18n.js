@@ -61,6 +61,11 @@
     ['分组', 'Groups'],
     ['存量重复', 'Duplicates'],
     ['窗口', 'Windows'],
+    ['次整理', 'Runs'],
+    ['Agent 整理与 Token 统计', 'Agent Runs & Token Usage'],
+    ['重置统计', 'Reset'],
+    ['已清空本地 Agent 整理与 Token 统计', 'Cleared local Agent run & token stats'],
+    ['点击查看 Agent 整理次数与 Token 消耗明细', 'Click to view Agent run & token breakdown'],
     ['立即整理', 'Organize Now'],
     ['AI 整理中…', 'Organizing…'],
     ['整理范围与模式', 'Organize Scope & Mode'],
@@ -258,6 +263,13 @@
     ['自动整理与外观', 'Auto-Organize & Appearance'],
     ['新标签自动归组', 'Auto-Group New Tabs'],
     ['自动整理防抖等待', 'Auto-Organize Debounce'],
+    ['自动整理攒批阈值', 'Auto-Organize Batch Size'],
+    ['攒够指定新增页数再唤醒 AI，避免单页高频消费（超时 10 分钟兜底）', 'Wait for N new tabs before invoking AI (10m max wait)'],
+    ['满 1 页即触发（默认）', 'Every 1 tab (default)'],
+    ['攒满 3 页再触发（省 Token）', 'Batch 3 tabs (save tokens)'],
+    ['攒满 5 页再触发（更省 Token）', 'Batch 5 tabs (more savings)'],
+    ['攒满 8 页再触发', 'Batch 8 tabs'],
+    ['选择攒批阈值…', 'Select batch size…'],
     ['页面加载后按窗口合并计时（支持 5 秒~60 分钟自定义）', 'Batched per window after load (5s ~ 60m custom supported)'],
     ['按窗口合并新标签分析（支持 5 秒~60 分钟自定义）', 'Batched per window (5s ~ 60m custom supported)'],
     ['搜索等待时长…', 'Search delay…'],
@@ -345,6 +357,7 @@
     ['网页搜索', 'Web Search'],
     ['选择', 'Navigate'],
     ['打开', 'Open'],
+    ['跳转', 'Jump'],
     ['复制', 'Copy'],
     ['复制链接', 'Copy URL'],
     ['已复制', 'Copied'],
@@ -427,6 +440,9 @@
     [/^(\d+)\s*分钟前$/, (_, n) => `${n}m ago`],
     [/^(\d+)\s*小时前$/, (_, n) => `${n}h ago`],
     [/^(\d+)\s*天前$/, (_, n) => `${n}d ago`],
+    [/^调用\s*Agent\s*(\d+)\s*次（([^）]+)\s*token）$/, (_, c, t) => `${c} Agent call${Number(c) === 1 ? '' : 's'} (${t} tokens)`],
+    [/^调用\s*Agent\s*(\d+)\s*次$/, (_, c) => `${c} Agent call${Number(c) === 1 ? '' : 's'}`],
+    [/^0\s*token（全缓存命中）$/, () => '0 tokens (cached)'],
   ];
 
   function getUiLang() {
@@ -450,7 +466,7 @@
 
   let applying = false;
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'TEXTAREA']);
-  const SKIP_CLOSEST = 'code, pre, script, style, .t, .tab-domain, .tab-summary, .gname, .dup-title, .palette-title, .palette-sub, .archive-summary, .space-name, #svcCmd, #model-meta, .cli-card-name, .cli-card-sub, .pill-cli, .pill-model, .last-sub, #contextStatus, .wl-chip > span, .wl-item > span, .wl-test-title, .wl-test-url, .fav-title';
+  const SKIP_CLOSEST = 'code, pre, script, style, .t, .tab-domain, .tab-summary, .gname, .dup-title, .palette-title, .palette-sub, .archive-summary, .space-name, #svcCmd, #model-meta, .cli-card-name, .cli-card-sub, .pill-cli, .pill-model, .last-sub, #contextStatus, .wl-chip > span, .wl-item > span, .wl-test-title, .wl-test-url, .fav-title, #topUsageTrigger, #heroUsagePreview, #spTopUsagePreview, .usage-metrics, .usage-sub';
 
   function applySpecialDomBlocks() {
     const ledeTabs = document.getElementById('ledeTabs');

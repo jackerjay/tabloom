@@ -500,3 +500,25 @@ test('check-home-auto-organize only organizes when newly added ungrouped tabs ap
   assert.equal(added.shouldOrganize, true);
   assert.equal(added.newCount, 1);
 });
+
+test('autoOrganizeMinBatch defers singleton auto-organize until batch threshold or max wait elapses', async () => {
+  const f = fixture({ settings: { autoOrganize: true, autoOrganizeMinBatch: 3 } }); await f.ready();
+  assert.equal(f.calls.requests.length, 0);
+  // First firing with only 1 dirty tab must defer without hitting AI service
+  await f.fire();
+  assert.equal(f.calls.requests.length, 0);
+  assert.equal(f.alarms.has(`${AUTO}:1`), true);
+  await f.add(tab(2, { url: 'https://example.test/2' }));
+  await f.fire();
+  assert.equal(f.calls.requests.length, 0);
+  // Reaching 3 dirty tabs triggers immediate AI batch run
+  await f.add(tab(3, { url: 'https://example.test/3' }));
+  await f.fire();
+  assert.equal(f.calls.requests.length, 1);
+  assert.deepEqual(f.calls.requests[0].tabs.map(t => t.id).sort((a, b) => a - b), [1, 2, 3]);
+  // After max-wait timeout (10m+), even a singleton tab runs automatically
+  await f.add(tab(4, { url: 'https://example.test/4' }));
+  f.tick(10 * 60 * 1000 + 5000);
+  await f.fire();
+  assert.equal(f.calls.requests.length, 2);
+});

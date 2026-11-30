@@ -329,3 +329,39 @@ test('browser search IME Enter cannot jump and rapid Enter cannot jump twice', a
   await settle();
   assert.equal(h.calls.updates.length, 1);
 });
+
+test('palette shows 1-9 quick-jump index badges and jumps via Ctrl/Option/Cmd + 1..9 without IME interference', async () => {
+  const manyTabs = Array.from({ length: 12 }, (_, idx) => ({
+    id: 101 + idx,
+    title: `Quick Tab ${idx + 1}`,
+    url: `https://example.test/t${idx + 1}`,
+    windowId: 1,
+    groupId: -1,
+    lastAccessed: 10000 - idx * 10,
+  }));
+  const h = harness({ tabs: () => Promise.resolve(manyTabs) });
+  await settle();
+  await h.open();
+  const rows = h.list.querySelectorAll('.palette-row');
+  assert.ok(rows.length >= 12);
+  assert.equal(rows[0].dataset.quickIndex, '1');
+  assert.equal(rows[8].dataset.quickIndex, '9');
+  assert.equal(rows[9].dataset.quickIndex, undefined);
+
+  // IME composing must ignore quick-jump shortcuts
+  h.key('2', { ctrlKey: true, code: 'Digit2', isComposing: true });
+  assert.equal(h.calls.updates.length, 0);
+
+  // Option/Alt+3 on macOS remaps key to '£' while keeping code='Digit3'
+  const optEvent = h.key('£', { altKey: true, code: 'Digit3' });
+  await settle();
+  assert.equal(optEvent.defaultPrevented, true);
+  assert.equal(h.calls.updates.at(-1)[0], 103);
+
+  // Reopen and verify Ctrl+5 works
+  await h.open();
+  const ctrlEvent = h.key('5', { ctrlKey: true, code: 'Digit5' });
+  await settle();
+  assert.equal(ctrlEvent.defaultPrevented, true);
+  assert.equal(h.calls.updates.at(-1)[0], 105);
+});

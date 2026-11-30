@@ -1757,3 +1757,164 @@ export function buildAggregationRuleSuggestions(tabs = [], { existingRules = [] 
     .slice(0, 5)
     .map(({ _score: _s, ...rest }) => rest);
 }
+
+/**
+ * Filter and compact existing group anchor profiles by relevance to the current
+ * tab batch, avoiding bloating incremental prompts with unrelated historical samples.
+ */
+export function selectRelevantAnchors(
+  anchors = [],
+  tabs = [],
+  { aggregationRules = [], maxGroups = 12, maxSamplesPerGroup = 2 } = {},
+) {
+  if (!Array.isArray(anchors) || !anchors.length) return [];
+  const compiledRules = normalizeAggregationRules(aggregationRules);
+  const tabHosts = new Set();
+  const tabPrefixes = new Set();
+  const tabAggKeys = new Set();
+  const tabTokens = new Set();
+
+  for (const t of tabs || []) {
+    const prof = t?.urlProfile || extractUrlProfile(t?.url);
+    if (prof.valid) {
+      if (prof.host) tabHosts.add(prof.host);
+      if (prof.urlPrefix) tabPrefixes.add(prof.urlPrefix);
+    }
+    if (compiledRules.length) {
+      const idn = resolveTabAggregationIdentity(t, compiledRules);
+      if (idn.matched && idn.aggregationKey) tabAggKeys.add(idn.aggregationKey);
+    }
+    for (const tok of extractSystemTokens(t)) tabTokens.add(tok.toLowerCase());
+    const hay = `${t?.manualTitle || t?.title || ''} ${String(t?.snippet || t?.cachedSummary || '').slice(0, 200)}`;
+    for (const zh of hay.match(/[\p{Script=Han}]{2,6}/gu) || []) tabTokens.add(zh);
+    for (const w of hay.match(/[A-Za-z][A-Za-z0-9_-]{2,20}/g) || []) tabTokens.add(w.toLowerCase());
+  }
+
+  const scored = anchors.map((a, idx) => {
+    let score = a?.pinned ? 3 : 0;
+    const aggKeys = (a?.topAggregationKeys || []).map(k => k.key);
+    if (aggKeys.some(k => tabAggKeys.has(k))) score += 40;
+    const prefixes = (a?.topPrefixes || []).map(p => p.prefix);
+    if (prefixes.some(p => tabPrefixes.has(p))) score += 20;
+    const hosts = (a?.topHosts || []).map(h => h.host);
+    if (hosts.some(h => tabHosts.has(h))) score += 8;
+    for (const s of a?.samples || []) {
+      if (s?.aggregationKey && tabAggKeys.has(s.aggregationKey)) score += 30;
+      else if (s?.urlPrefix && tabPrefixes.has(s.urlPrefix)) score += 12;
+      else if (s?.host && tabHosts.has(s.host)) score += 5;
+    }
+    for (const kw of a?.keywords || []) {
+      if (tabTokens.has(String(kw).toLowerCase())) score += 6;
+    }
+    if (a?.name && tabTokens.has(String(a.name).toLowerCase())) score += 6;
+    return { a, idx, score };
+  });
+
+  scored.sort((x, y) => y.score - x.score || x.idx - y.idx);
+  return scored.slice(0, maxGroups).map(({ a }) => {
+    const samples = Array.isArray(a?.samples)
+      ? a.samples.slice(0, maxSamplesPerGroup).map(s => ({
+        ...s,
+        title: String(s?.title || '').slice(0, 56),
+        ...(s?.summary ? { summary: String(s.summary).slice(0, 72) } : {}),
+      }))
+      : [];
+    return { ...a, samples };
+  });
+}
+
+/**
+ * Deterministic zero-token incremental pre-router: assigns missed tabs directly to a
+ * uniquely matching non-generic existing project group (bookmark leaf, aggregationKey, or
+ * non-DocHub config/repo prefix) before invoking the model.
+ */
+export function preRouteIncrementalTabs(
+  entries = [],
+  { existingGroupAnchors = [], aggregationRules = [] } = {},
+) {
+  const matched = new Map();
+  if (!Array.isArray(entries) || !entries.length || !Array.isArray(existingGroupAnchors) || !existingGroupAnchors.length) {
+    return { matched, remaining: Array.isArray(entries) ? [...entries] : [] };
+  }
+
+  const compiledRules = normalizeAggregationRules(aggregationRules);
+  const nonGenericAnchors = existingGroupAnchors.filter(
+    a => a && typeof a.name === 'string' && a.name.trim() && !a.genericDomain && !isGenericDomainGroupName(a.name),
+  );
+  if (!nonGenericAnchors.length) {
+    return { matched, remaining: [...entries] };
+  }
+
+  const aggKeyOwners = new Map();
+  const prefixOwners = new Map();
+  const bookmarkOwners = new Map();
+  const addOwner = (map, key, name) => {
+    if (!key) return;
+    if (!map.has(key)) map.set(key, new Set());
+    map.get(key).add(name);
+  };
+
+  for (const a of nonGenericAnchors) {
+    const gName = a.name.trim();
+    const normKey = normalizeGroupNameKey(gName);
+    if (normKey) addOwner(bookmarkOwners, normKey, gName);
+    for (const k of a.topAggregationKeys || []) addOwner(aggKeyOwners, k?.key, gName);
+    for (const p of a.topPrefixes || []) {
+      const prof = extractUrlProfile(`https://${p?.prefix || ''}`);
+      if (prof.valid && prof.isConfigSystem && !prof.isDocHub && ((p?.count || 0) >= 2 || a.pinned)) {
+        addOwner(prefixOwners, p.prefix, gName);
+      }
+    }
+    for (const s of a.samples || []) {
+      if (s?.aggregationKey) addOwner(aggKeyOwners, s.aggregationKey, gName);
+    }
+  }
+
+  const remaining = [];
+  for (const entry of entries) {
+    const tab = entry?.tab || entry;
+    const id = Number(tab?.id);
+    const prof = tab?.urlProfile || extractUrlProfile(tab?.url);
+    const identity = compiledRules.length && prof.valid ? resolveTabAggregationIdentity(tab, compiledRules) : null;
+
+    let routedGroup = null;
+    let reason = '';
+
+    if (tab?.bookmarkPath) {
+      const leaf = String(tab.bookmarkPath).split('/').filter(Boolean).pop() || '';
+      const bSet = leaf && !isGenericDomainGroupName(leaf) ? bookmarkOwners.get(normalizeGroupNameKey(leaf)) : null;
+      if (bSet && bSet.size === 1) {
+        routedGroup = [...bSet][0];
+        reason = 'bookmark-match';
+      }
+    }
+
+    if (!routedGroup && identity?.matched && identity.aggregationKey) {
+      const owners = aggKeyOwners.get(identity.aggregationKey);
+      if (owners && owners.size === 1) {
+        routedGroup = [...owners][0];
+        reason = 'aggregation-key-match';
+      }
+    }
+
+    if (!routedGroup && prof.valid && prof.isConfigSystem && !prof.isDocHub && prof.urlPrefix && !(identity?.matched)) {
+      const owners = prefixOwners.get(prof.urlPrefix);
+      if (owners && owners.size === 1) {
+        routedGroup = [...owners][0];
+        reason = 'config-prefix-match';
+      }
+    }
+
+    if (routedGroup && Number.isFinite(id)) {
+      const idx = matched.size;
+      matched.set(id, {
+        group: { name: routedGroup, color: COLORS[idx % COLORS.length] },
+        reason,
+      });
+    } else {
+      remaining.push(entry);
+    }
+  }
+
+  return { matched, remaining };
+}

@@ -184,22 +184,21 @@
     const bookmarksPromise = typeof chrome !== 'undefined' && chrome.bookmarks?.getTree
       ? chrome.bookmarks.getTree().then(flattenBookmarksTree).catch(() => [])
       : Promise.resolve([]);
-    const [tabs, groups, state, localMeta, history, closedRaw, bookmarks, favMeta, recentMeta, manualTabMeta] = await Promise.all([
+    const localKeys = ['tabMetaCache', 'pinnedFavorites', 'manualTabTitles'];
+    const [tabs, groups, state, localData, history, closedRaw, bookmarks, recentMeta] = await Promise.all([
       chrome.tabs.query({}),
       chrome.tabGroups.query({}),
       fetchBrowserState ? chrome.runtime.sendMessage({ type: 'browser-search-state' }).catch(() => null) : null,
-      chrome.storage?.local?.get?.('tabMetaCache')?.catch?.(() => ({})) || Promise.resolve({}),
+      chrome.storage?.local?.get?.(localKeys)?.catch?.(() => ({})) || Promise.resolve({}),
       historyPromise,
       closedPromise,
       bookmarksPromise,
-      chrome.storage?.local?.get?.('pinnedFavorites')?.catch?.(() => ({})) || Promise.resolve({}),
       chrome.storage?.session?.get?.('recentTabVisits')?.catch?.(() => ({})) || Promise.resolve({}),
-      chrome.storage?.local?.get?.('manualTabTitles')?.catch?.(() => ({})) || Promise.resolve({}),
     ]);
-    const tabMeta = (localMeta?.tabMetaCache && typeof localMeta.tabMetaCache === 'object') ? localMeta.tabMetaCache : {};
-    const favorites = Array.isArray(favMeta?.pinnedFavorites) ? favMeta.pinnedFavorites : [];
+    const tabMeta = (localData?.tabMetaCache && typeof localData.tabMetaCache === 'object') ? localData.tabMetaCache : {};
+    const favorites = Array.isArray(localData?.pinnedFavorites) ? localData.pinnedFavorites : [];
     const recentVisits = (recentMeta?.recentTabVisits && typeof recentMeta.recentTabVisits === 'object') ? recentMeta.recentTabVisits : {};
-    const manualTabTitles = (manualTabMeta?.manualTabTitles && typeof manualTabMeta.manualTabTitles === 'object') ? manualTabMeta.manualTabTitles : {};
+    const manualTabTitles = (localData?.manualTabTitles && typeof localData.manualTabTitles === 'object') ? localData.manualTabTitles : {};
     return {
       tabs: Array.isArray(tabs) ? tabs : [],
       groups: Array.isArray(groups) ? groups : [],
@@ -790,7 +789,12 @@
         input.setAttribute('placeholder', isEn ? `${placeholder} (${hintText})` : `${placeholder}（${PREFIX_HINT}）`);
       }
       const favKeys = favoriteKeySet();
+      const standaloneWindowIds = isEffectiveStandalone()
+        ? [...new Set(data.tabs.filter(t => !isOwnSearch(t.url)).map(t => t.windowId))]
+        : null;
       list.innerHTML = '';
+      const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : null;
+      const listTarget = frag || list;
       let lastSection = null;
       view.forEach((it, i) => {
         const secKey = it.section || it.kind;
@@ -801,7 +805,7 @@
           sec.setAttribute('role', 'presentation');
           sec.setAttribute('aria-hidden', 'true');
           sec.textContent = trText(SECTION[secKey] || SECTION[it.kind]);
-          list.appendChild(sec);
+          listTarget.appendChild(sec);
         }
         const li = document.createElement('li');
         li.id = `${optionPrefix}${i}`;
@@ -834,9 +838,8 @@
           const ago = typeof formatRelativeAccessTime === 'function' ? formatRelativeAccessTime(tabVisitTime(it.tab), { lang: isEn ? 'en' : 'zh' }) : '';
           sub = [ago ? escapeHtml(ago) : '', addr, it.summary ? mark(it.summary, q) : ''].filter(Boolean).join(' · ');
           tag = it.group ? escapeHtml(it.group) : trText('未分组');
-          if (isEffectiveStandalone()) {
-            const windows = [...new Set(data.tabs.filter(t => !t.url?.startsWith(chrome.runtime.getURL('search.html'))).map(t => t.windowId))];
-            const winNum = windows.indexOf(it.tab.windowId) + 1;
+          if (standaloneWindowIds) {
+            const winNum = standaloneWindowIds.indexOf(it.tab.windowId) + 1;
             const windowLabel = it.tab.windowId === sourceWindowId ? trText('当前窗口') : (isEn ? `Window ${winNum}` : `窗口 ${winNum}`);
             tag = it.group ? `${escapeHtml(it.group)} / ${windowLabel}` : windowLabel;
           }
@@ -890,9 +893,11 @@
         const glyph = it.kind === 'bookmark'
           ? BOOKMARK_TYPE_ICO
           : isEffectiveStandalone() && (it.kind === 'tab' || it.kind === 'history' || it.kind === 'favorite' || it.kind === 'closed')
-            ? `<img class="palette-favicon" src="${chrome.runtime.getURL('_favicon/')}?pageUrl=${encodeURIComponent(faviconUrl)}&size=32" alt="">`
+            ? `<img class="palette-favicon" loading="lazy" decoding="async" src="${chrome.runtime.getURL('_favicon/')}?pageUrl=${encodeURIComponent(faviconUrl)}&size=32" alt="">`
             : icon(ic, 14);
-        li.innerHTML = `<span class="palette-ico">${glyph}</span><span class="palette-main"><span class="palette-title">${main}</span><span class="palette-sub">${sub}</span></span>${extraTags}<span class="palette-tag">${tag}</span>`;
+        const numBadge = i < 9 ? `<span class="palette-num" aria-hidden="true">${i + 1}</span>` : '<span class="palette-num is-empty" aria-hidden="true"></span>';
+        if (i < 9) li.dataset.quickIndex = String(i + 1);
+        li.innerHTML = `${numBadge}<span class="palette-ico">${glyph}</span><span class="palette-main"><span class="palette-title">${main}</span><span class="palette-sub">${sub}</span></span>${extraTags}<span class="palette-tag">${tag}</span>`;
         const copyUrl = itemUrl(it);
         let favBtn = null;
         if (copyUrl && /^https?:\/\//i.test(copyUrl) && typeof li.appendChild === 'function') {
@@ -939,8 +944,9 @@
           run(i);
         });
         li.addEventListener('mousemove', () => { selectionTouched = true; if (sel !== i) { sel = i; paintSel(); } });
-        list.appendChild(li);
+        listTarget.appendChild(li);
       });
+      if (frag) list.appendChild(frag);
       if (!view.length) {
         const li = document.createElement('li');
         li.className = 'palette-empty';
@@ -1262,8 +1268,32 @@
       scheduleHistory();
       refresh();
     });
+    function quickJumpIndexFromEvent(e) {
+      if (!e || e.shiftKey || !(e.ctrlKey || e.altKey || e.metaKey)) return -1;
+      const codeMatch = /^(?:Digit|Numpad)([1-9])$/.exec(String(e.code || ''));
+      if (codeMatch) return Number(codeMatch[1]) - 1;
+      const keyMatch = /^([1-9])$/.exec(String(e.key || ''));
+      return keyMatch ? Number(keyMatch[1]) - 1 : -1;
+    }
+
+    function jumpToIndex(idx) {
+      if (!open || idx < 0 || idx >= 9 || !view[idx]) return false;
+      selectionTouched = true;
+      sel = idx;
+      paintSel();
+      run(idx);
+      return true;
+    }
+
     input.addEventListener('keydown', e => {
       if (composing || e.isComposing || e.keyCode === 229) return;
+      const jumpIdx = open ? quickJumpIndexFromEvent(e) : -1;
+      if (jumpIdx >= 0) {
+        e.preventDefault();
+        e.stopPropagation?.();
+        jumpToIndex(jumpIdx);
+        return;
+      }
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         if (!open) { openPalette(false); return; }
@@ -1297,6 +1327,7 @@
       refresh,
       focusInput,
       handleInput,
+      jumpToIndex,
       copySelected: (shiftKey = false) => {
         if (!open || !view[sel] || !itemUrl(view[sel])) return false;
         const hasInputSelection = typeof input.selectionStart === 'number'
@@ -1342,6 +1373,7 @@
       <div class="palette-foot">
         <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
         <span><kbd>↵</kbd> 打开</span>
+        <span><kbd>⌥</kbd>/<kbd>⌃</kbd><kbd>1-9</kbd> 跳转</span>
         <span><kbd>⌘</kbd><kbd>C</kbd> 复制</span>
         <span><kbd>esc</kbd> 关闭</span>
         <span class="palette-count" id="paletteCount" role="status" aria-live="polite"></span>
@@ -1381,6 +1413,7 @@
       <div class="palette-foot">
         <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
         <span><kbd>↵</kbd> 打开</span>
+        <span><kbd>⌥</kbd>/<kbd>⌃</kbd><kbd>1-9</kbd> 跳转</span>
         <span><kbd>⌘</kbd><kbd>C</kbd> 复制</span>
         <span><kbd>esc</kbd> 收起</span>
         <span class="palette-count" id="heroPaletteCount" role="status" aria-live="polite"></span>
@@ -1537,6 +1570,19 @@
   });
   document.addEventListener('keydown', e => {
     if (modal.isComposing() || hero?.isComposing?.() || e.isComposing || e.keyCode === 229) return;
+    if (!e.shiftKey && (e.ctrlKey || e.altKey || e.metaKey)) {
+      const codeMatch = /^(?:Digit|Numpad)([1-9])$/.exec(String(e.code || ''));
+      const keyMatch = /^([1-9])$/.exec(String(e.key || ''));
+      const jumpIdx = codeMatch ? Number(codeMatch[1]) - 1 : (keyMatch ? Number(keyMatch[1]) - 1 : -1);
+      if (jumpIdx >= 0) {
+        const targetCtrl = modal.isOpen() ? modal : (hero?.isOpen() && document.activeElement === heroInput ? hero : null);
+        if (targetCtrl) {
+          e.preventDefault();
+          targetCtrl.jumpToIndex(jumpIdx);
+          return;
+        }
+      }
+    }
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'c') {
       const targetCtrl = modal.isOpen() ? modal : (hero?.isOpen() && document.activeElement === heroInput ? hero : null);
       if (targetCtrl) {

@@ -538,10 +538,11 @@ test('sidepanel main-search handoff preserves composition, isComposing and legac
   assert.equal(h.calls.messages.filter(message => message.type === 'page-search-open').length, 1); assert.equal(h.palette.classList.contains('hidden'), true);
 });
 
-test('embedded layout is transparent scrim plus constrained token-based card, with 16px narrow-screen gutters and no glass', () => {
+test('embedded layout uses transparent OOPIF scrim (frosted on host dialog), matched color-scheme and constrained token-based card with 16px narrow-screen gutters', () => {
   const embeddedCSS = css.slice(css.indexOf('/* The extension-origin frame'));
+  assert.match(embeddedCSS, /:root\[data-theme\]:has\(body\.search-embedded\)[^{]*\{[^}]*background:\s*transparent[^}]*color-scheme:\s*light/s);
   assert.match(embeddedCSS, /\.search-window\.search-embedded\s*\{[^}]*min-width:\s*0[^}]*background:\s*transparent/s);
-  assert.match(embeddedCSS, /\.search-embedded \.palette\s*\{[^}]*position:\s*fixed[^}]*align-items:\s*center[^}]*padding:\s*var\(--space-md\)/s);
+  assert.match(embeddedCSS, /\.search-embedded \.palette\s*\{[^}]*position:\s*fixed[^}]*align-items:\s*center[^}]*padding:\s*var\(--space-md\)[^}]*background:\s*transparent/s);
   assert.match(embeddedCSS, /\.search-embedded \.palette-panel\s*\{[^}]*width:\s*min\(680px, 100%\)[^}]*height:\s*auto[^}]*max-height:\s*76vh/s);
   assert.match(embeddedCSS, /@media \(max-width: 700px\)/); assert.doesNotMatch(embeddedCSS, /backdrop-filter|#[0-9a-f]{3,8}\b|rgba?\(/i);
 });

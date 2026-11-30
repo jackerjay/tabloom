@@ -2,13 +2,35 @@
 // 在 os.tmpdir() 空目录以只读模式单次执行，并使用 --output-last-message 剥离 Hook / Banner 噪音。
 
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, unlinkSync, readdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseCliStructuredOutput } from './usage-stats.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PREF_FILE = path.join(__dirname, '.cli-preferences.json');
+const CODEX_LITE_HOME = path.join(__dirname, '.codex-lite-home');
+
+const CLI_DISABLE_FEATURES = {
+  codex: [
+    'apps',
+    'browser_use',
+    'browser_use_external',
+    'computer_use',
+    'shell_tool',
+    'unified_exec',
+    'plugins',
+    'remote_plugin',
+    'memories',
+    'multi_agent',
+    'skill_search',
+    'tool_suggest',
+    'image_generation',
+    'view_image',
+    'sleep_tool',
+  ],
+};
 
 const CLI_DEFS = [
   {
@@ -220,50 +242,94 @@ export async function detectCliBackend() {
   };
 }
 
-export async function runCliPrompt(promptText, { cliId, command, model, timeoutMs = 120_000 } = {}) {
-  const probe = (!command || !cliId) ? await probeAgentClis() : null;
-  const targetId = cliId || probe?.activeCli || 'codex';
-  const targetCli = probe?.clis?.find(c => c.id === targetId);
-  const def = CLI_DEFS.find(d => d.id === targetId);
-  const bin = command || resolveBinary(def?.binNames || [targetId]);
-  if (!bin) throw new Error(`未找到本机 CLI 可执行文件: ${targetId}`);
-  const chosenModel = model || targetCli?.activeModel;
+function readTomlField(raw, key) {
+  const m = String(raw || '').match(new RegExp(`^\\s*${key}\\s*=\\s*"([^"]*)"`, 'm'));
+  return m ? m[1].trim() : null;
+}
 
-  const outFile = path.join(
-    os.tmpdir(),
-    `aitab-cli-out-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`,
-  );
+/**
+ * Maintain a lightweight isolated CODEX_HOME containing only auth.json and base
+ * gateway config so user plugins, MCP servers, and memories do not bloat tokens.
+ */
+function ensureLiteCodexHome() {
+  try {
+    const srcDir = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+    const srcAuth = path.join(srcDir, 'auth.json');
+    if (!existsSync(srcAuth)) return null;
+    mkdirSync(CODEX_LITE_HOME, { recursive: true });
+    const dstAuth = path.join(CODEX_LITE_HOME, 'auth.json');
+    const srcStat = statSync(srcAuth);
+    const dstStat = existsSync(dstAuth) ? statSync(dstAuth) : null;
+    if (!dstStat || srcStat.mtimeMs > dstStat.mtimeMs || srcStat.size !== dstStat.size) {
+      copyFileSync(srcAuth, dstAuth);
+    }
+    const srcCfgPath = path.join(srcDir, 'config.toml');
+    const rawCfg = existsSync(srcCfgPath) ? readFileSync(srcCfgPath, 'utf8') : '';
+    const provider = readTomlField(rawCfg, 'model_provider');
+    const baseUrl = readTomlField(rawCfg, 'openai_base_url');
+    const cfgLines = [
+      'approval_policy = "never"',
+      'sandbox_mode = "read-only"',
+      'model_reasoning_effort = "low"',
+      ...(provider ? [`model_provider = ${JSON.stringify(provider)}`] : []),
+      ...(baseUrl ? [`openai_base_url = ${JSON.stringify(baseUrl)}`] : []),
+    ];
+    const cfgText = cfgLines.join('\n') + '\n';
+    const dstCfg = path.join(CODEX_LITE_HOME, 'config.toml');
+    if (!existsSync(dstCfg) || readFileSync(dstCfg, 'utf8') !== cfgText) {
+      writeFileSync(dstCfg, cfgText, 'utf8');
+    }
+    return CODEX_LITE_HOME;
+  } catch {
+    return null;
+  }
+}
 
-  let args = [];
+function buildCliArgs(targetId, { outFile, chosenModel, stripTools = true }) {
   if (targetId === 'codex') {
-    args = [
+    const args = [
       'exec',
       '--skip-git-repo-check',
       '--ephemeral',
       '-s', 'read-only',
       '-c', 'model_reasoning_effort="low"',
       '--color', 'never',
+      '--json',
       '-o', outFile,
     ];
+    if (stripTools) {
+      args.push('-c', 'mcp_servers={}');
+      for (const feat of CLI_DISABLE_FEATURES[targetId] || []) {
+        args.push('--disable', feat);
+      }
+    }
     if (chosenModel) args.push('-m', chosenModel);
     args.push('-');
-  } else if (targetId === 'claude') {
-    args = ['-p', '--output-format', 'text', '--tools', ''];
-    if (chosenModel) args.push('--model', chosenModel);
-  } else {
-    throw new Error(`不支持的 CLI 类型: ${targetId}`);
+    return args;
   }
+  if (targetId === 'claude') {
+    const args = ['-p', '--output-format', 'json', '--tools', ''];
+    if (chosenModel) args.push('--model', chosenModel);
+    return args;
+  }
+  throw new Error(`不支持的 CLI 类型: ${targetId}`);
+}
 
+function runCliProcess(bin, args, { promptText, timeoutMs, cwd, env, outFile, targetId }) {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
-      cwd: os.tmpdir(),
-      env: buildCliEnv(),
+      cwd: cwd || os.tmpdir(),
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
     let stdout = '';
     let stderr = '';
     let settled = false;
+
+    const cleanupOutFile = () => {
+      try { if (existsSync(outFile)) unlinkSync(outFile); } catch { /* ignore */ }
+    };
 
     const timer = setTimeout(() => {
       if (settled) return;
@@ -272,10 +338,6 @@ export async function runCliPrompt(promptText, { cliId, command, model, timeoutM
       cleanupOutFile();
       reject(new Error(`${targetId} CLI 调用超时 (${Math.round(timeoutMs / 1000)}s)`));
     }, timeoutMs);
-
-    function cleanupOutFile() {
-      try { if (existsSync(outFile)) unlinkSync(outFile); } catch { /* ignore */ }
-    }
 
     child.stdout.on('data', chunk => {
       if (stdout.length < 512 * 1024) stdout += chunk.toString('utf8');
@@ -302,14 +364,53 @@ export async function runCliPrompt(promptText, { cliId, command, model, timeoutM
       } catch { /* ignore */ }
       cleanupOutFile();
 
-      const output = fileContent || stdout.trim();
-      if (!output && code !== 0) {
-        return reject(new Error(`${targetId} CLI 退出码 ${code}: ${stderr.trim().slice(0, 300) || '无输出'}`));
-      }
-      resolve(output);
+      const parsed = parseCliStructuredOutput(stdout, targetId);
+      const output = fileContent || (parsed.matched ? parsed.text : '') || stdout.trim();
+      resolve({ code, stderr, output, parsed });
     });
 
     child.stdin.on('error', () => { /* ignore EPIPE if exited early */ });
     child.stdin.end(String(promptText || ''), 'utf8');
   });
+}
+
+export async function runCliPrompt(promptText, { cliId, command, model, timeoutMs = 120_000, cwd, includeMeta = false } = {}) {
+  const probe = (!command || !cliId) ? await probeAgentClis() : null;
+  const targetId = cliId || probe?.activeCli || 'codex';
+  const targetCli = probe?.clis?.find(c => c.id === targetId);
+  const def = CLI_DEFS.find(d => d.id === targetId);
+  const bin = command || resolveBinary(def?.binNames || [targetId]);
+  if (!bin) throw new Error(`未找到本机 CLI 可执行文件: ${targetId}`);
+  const chosenModel = model || targetCli?.activeModel;
+
+  const extraEnv = {};
+  if (targetId === 'codex' && !command) {
+    const liteHome = ensureLiteCodexHome();
+    if (liteHome) extraEnv.CODEX_HOME = liteHome;
+  }
+  const env = buildCliEnv(extraEnv);
+
+  const execute = stripTools => {
+    const outFile = path.join(
+      os.tmpdir(),
+      `aitab-cli-out-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`,
+    );
+    return runCliProcess(bin, buildCliArgs(targetId, { outFile, chosenModel, stripTools }), {
+      promptText,
+      timeoutMs,
+      cwd,
+      env,
+      outFile,
+      targetId,
+    });
+  };
+
+  let res = await execute(true);
+  if (!res.output && res.code !== 0 && /unknown feature|unexpected argument|unrecognized option/i.test(res.stderr || '')) {
+    res = await execute(false);
+  }
+  if (!res.output && res.code !== 0) {
+    throw new Error(`${targetId} CLI 退出码 ${res.code}: ${res.stderr.trim().slice(0, 300) || '无输出'}`);
+  }
+  return includeMeta ? { text: res.output, usage: res.parsed.usage, turns: res.parsed.turns } : res.output;
 }

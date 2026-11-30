@@ -680,7 +680,8 @@ try {
     trig.click();
     const menuOpen = !!document.querySelector('.ui-ss-menu');
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    return menuOpen && trig.classList.contains('is-sm');
+    const menuClosed = !document.querySelector('.ui-ss-menu');
+    return menuOpen && menuClosed && trig.classList.contains('is-sm');
   })()`);
   assert(spAggDepthEnhanced, '#spAggRuleDepth must use unified SearchableSelect (.ui-ss-trigger.is-sm) and open .ui-ss-menu');
   await sp.shot('e2e-custom-delay-368.png');
@@ -747,6 +748,39 @@ try {
   })()`);
   assert(spTablistCheck.noOverflow, 'Sidepanel overflows horizontally in tablist mode at 368px');
   assert(spTablistCheck.regroupVisible && spTablistCheck.listVisible && spTablistCheck.deckHidden, `Sidepanel tablist layout invalid: ${JSON.stringify(spTablistCheck)}`);
+  const hoverTarget = await sp.eval(`(() => {
+    const li = document.querySelector('#list .sp-tabs li.is-discarded:has(.sp-visit-age)') || document.querySelector('#list .sp-tabs li.is-discarded') || document.querySelector('#list .sp-tabs li');
+    if (!li) return null;
+    li.scrollIntoView({ block: 'center' });
+    const r = li.getBoundingClientRect();
+    return { x: Math.round(r.left + 40), y: Math.round(r.top + r.height / 2) };
+  })()`);
+  assert(hoverTarget, 'Expected a tab row in sidepanel tablist for hover overlap test');
+  await sp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hoverTarget.x, y: hoverTarget.y });
+  await new Promise(r => setTimeout(r, 120));
+  const spHoverCheck = await sp.eval(`(() => {
+    const li = document.querySelector('#list .sp-tabs li.is-discarded:has(.sp-visit-age)') || document.querySelector('#list .sp-tabs li.is-discarded') || document.querySelector('#list .sp-tabs li');
+    const ops = li?.querySelector('.sp-row-ops');
+    const title = li?.querySelector('.t');
+    const badge = li?.querySelector('.hibernated-badge');
+    const age = li?.querySelector('.sp-visit-age');
+    const liRect = li.getBoundingClientRect();
+    const opsRect = ops.getBoundingClientRect();
+    const titleRect = title.getBoundingClientRect();
+    const ageRect = age ? age.getBoundingClientRect() : null;
+    return {
+      opsVisible: getComputedStyle(ops).display !== 'none' && opsRect.width > 30,
+      badgeHidden: !badge || getComputedStyle(badge).display === 'none',
+      ageVisible: !!age && getComputedStyle(age).display !== 'none' && ageRect.width > 8 && ageRect.left >= titleRect.right - 1 && opsRect.left >= ageRect.right - 1,
+      noTitleOverlap: opsRect.left >= titleRect.right - 1,
+      insideRow: opsRect.right <= liRect.right + 1,
+    };
+  })()`);
+  assert(
+    spHoverCheck.opsVisible && spHoverCheck.badgeHidden && spHoverCheck.ageVisible && spHoverCheck.noTitleOverlap && spHoverCheck.insideRow,
+    `Sidepanel hovered row actions overlapped text/badges or hid visit age: ${JSON.stringify(spHoverCheck)}`,
+  );
+  await sp.shot('e2e-sidepanel-hover-clean.png');
   // Also assert Sidepanel displays identical unified AI title & matches summary fuzzy query ('性能优化')!
   const spParity = await sp.eval(`(() => {
     const s = document.getElementById('search');
@@ -965,8 +999,11 @@ try {
   const webTarget = webTargets.find(t => t.type === 'page' && t.url === webUrl);
   const webPage = await cdp.attach(webTarget.targetId);
   await webPage.send('Page.bringToFront');
-  await until(() => webPage.eval(`document.readyState !== 'loading' && !!document.body`), 'Fixture web tab body not ready');
-  await webPage.eval(`document.body.innerHTML = '<input id="hostInput" value="host">'; document.getElementById('hostInput').focus();`);
+  await until(() => webPage.eval(`location.href === ${JSON.stringify(webUrl)} && document.readyState === 'complete' && !!document.body`).catch(() => false), 'Fixture web tab body not ready');
+  await webPage.eval(`document.documentElement.style.background = '#ef4444'; document.body.style.cssText = 'margin:0;background:#ef4444;color:#fff;min-height:100vh;'; document.body.innerHTML = '<div style="position:fixed;left:20px;top:0;width:6px;height:140px;background:#fff"></div><div style="padding:24px 24px 24px 54px;font:700 32px sans-serif">RED HOST CONTENT</div><input id="hostInput" value="host">'; document.getElementById('hostInput').focus();`);
+  await home.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  await webPage.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  await home.eval(`chrome.storage.sync.set({ themeMode: 'auto' })`);
   // Invoke the extension's background page-search-open handler cleanly (same path as Chrome global Command+K command)
   const openRes = await home.eval(`chrome.runtime.sendMessage({ type: 'page-search-open' })`);
   assert(openRes?.ok, `page-search-open failed on HTTP fixture page: ${JSON.stringify(openRes)}`);
@@ -978,18 +1015,67 @@ try {
       if (!hit) return false;
       embeddedPage = await cdp.attach(hit.targetId);
     }
-    const st = await embeddedPage.eval(`({ open: !document.getElementById('palette')?.classList.contains('hidden'), activeId: document.activeElement?.id || '', hasFocus: document.hasFocus() })`).catch(() => null);
-    return !!st?.open && st.activeId === 'paletteInput' && st.hasFocus === true;
+    const st = await embeddedPage.eval(`({ open: !document.getElementById('palette')?.classList.contains('hidden'), activeId: document.activeElement?.id || '', hasFocus: document.hasFocus(), theme: document.documentElement.dataset.theme || '' })`).catch(() => null);
+    return !!st?.open && st.activeId === 'paletteInput' && st.hasFocus === true && st.theme === 'dark';
   }, 'Embedded Command+K iframe did not auto-focus #paletteInput with real document focus');
+  const frostedStyle = await embeddedPage.eval(`({
+    rootScheme: getComputedStyle(document.documentElement).colorScheme,
+  })`);
+  assert.equal(frostedStyle.rootScheme, 'light', `Embedded dark-mode root must match light host iframe color-scheme to keep canvas transparent (got ${frostedStyle.rootScheme})`);
+  const { data: darkOverlayPng } = await webPage.send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(path.join(shotsDir, 'e2e-embedded-dark-frosted.png'), Buffer.from(darkOverlayPng, 'base64'));
+  const scrimProbe = await home.eval(`new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = img.width; c.height = img.height;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      const [r, g, b] = ctx.getImageData(120, 200, 1, 1).data;
+      const [br, bg, bb] = ctx.getImageData(27, 100, 1, 1).data;
+      resolve({ far: { r, g, b }, blurEdge: { r: br, g: bg, b: bb } });
+    };
+    img.onerror = () => reject(new Error('decode scrim screenshot failed'));
+    img.src = 'data:image/png;base64,${darkOverlayPng}';
+  })`);
+  assert(scrimProbe.far.r > scrimProbe.far.g + 35, `Dark embedded overlay painted an opaque black wall instead of translucent scrim over host page (pixel=${JSON.stringify(scrimProbe)})`);
+  assert(scrimProbe.blurEdge.g >= scrimProbe.far.g + 5, `Host dialog frosted backdrop-filter did not blur crisp #fff edge into adjacent pixels (pixel=${JSON.stringify(scrimProbe)})`);
+  const quickIdxState = await embeddedPage.eval(`({
+    first: document.querySelector('.palette-row[data-i="0"] .palette-num')?.textContent,
+    second: document.querySelector('.palette-row[data-i="1"] .palette-num')?.textContent,
+  })`);
+  assert.equal(quickIdxState.first, '1', 'First palette row missing quick-jump badge 1');
+  assert.equal(quickIdxState.second, '2', 'Second palette row missing quick-jump badge 2');
   await embeddedPage.send('Input.insertText', { text: 'focus-embedded-ok' });
   const embeddedTyped = await embeddedPage.eval(`document.getElementById('paletteInput')?.value || ''`);
   assert.equal(embeddedTyped, 'focus-embedded-ok', `Embedded #paletteInput did not receive immediate keystrokes: ${embeddedTyped}`);
-  await embeddedPage.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await embeddedPage.eval(`(() => { const i = document.getElementById('paletteInput'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await embeddedPage.send('Input.dispatchKeyEvent', { type: 'keyDown', modifiers: 1, key: '™', code: 'Digit2', windowsVirtualKeyCode: 50 });
+  await until(async () => {
+    const { targetInfos } = await cdp.send('Target.getTargets');
+    return !targetInfos.some(t => t.url.includes('search.html?embedded='));
+  }, 'Embedded Command+K quick-jump Option+2 did not jump and close overlay');
+  await webPage.send('Page.bringToFront');
+  await home.eval(`chrome.tabs.update(${webTab.id}, { active: true })`);
+  const reopenRes = await home.eval(`chrome.runtime.sendMessage({ type: 'page-search-open' })`);
+  assert(reopenRes?.ok, 'Failed to reopen embedded search for Escape verification');
+  let embeddedReopen = null;
+  await until(async () => {
+    if (!embeddedReopen) {
+      const { targetInfos } = await cdp.send('Target.getTargets');
+      const hit = targetInfos.find(t => t.url.includes('search.html?embedded='));
+      if (!hit) return false;
+      embeddedReopen = await cdp.attach(hit.targetId);
+    }
+    return await embeddedReopen.eval(`!document.getElementById('palette')?.classList.contains('hidden') && document.activeElement?.id === 'paletteInput'`).catch(() => false);
+  }, 'Reopened embedded search did not focus');
+  await embeddedReopen.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await until(async () => {
     const { targetInfos } = await cdp.send('Target.getTargets');
     return !targetInfos.some(t => t.url.includes('search.html?embedded='));
   }, 'Embedded Command+K overlay did not close cleanly on Escape');
-  console.log('PASS [E2E] Command+K auto-focuses #paletteInput immediately on BOTH Home and normal webpage embedded overlay');
+  await home.eval(`chrome.storage.sync.set({ themeMode: 'dark' })`);
+  console.log('PASS [E2E] Command+K auto-focuses, shows 1-9 quick-jump badges, jumps via Option+2, and closes cleanly');
 
   // Test 11: Real docked Chrome Sidepanel auto-scrolls newly activated & returning-from-settings off-screen tab cleanly into view below sticky .side-head
   await home.send('Page.bringToFront');

@@ -2,7 +2,9 @@
 server/node_modules/
 server/.npm-cache/
 server/.codex-home/
+server/.codex-lite-home/
 server/.tab-analysis-cache.json
+server/.agent-usage-stats.json
 server/.cli-preferences.json
 
 # Logs & OS files

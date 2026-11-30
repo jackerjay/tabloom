@@ -169,6 +169,9 @@
     setTimeout(() => { if (toastHost === host) removeToast(); }, 6500);
     return { ok: true };
   };
+  const getOsDark = () => (typeof globalThis.matchMedia === 'function'
+    ? globalThis.matchMedia('(prefers-color-scheme: dark)').matches
+    : null);
   const remove = restoreFocus => {
     if (!current) return false;
     const state = current;
@@ -204,7 +207,7 @@
       style.textContent = 'dialog::backdrop{background:transparent!important}';
       const dialog = document.createElement('dialog');
       dialog.tabIndex = -1;
-      dialog.style.cssText = 'all:initial;position:fixed;inset:0;margin:0;padding:0;border:0;max-width:none;max-height:none;width:100vw;height:100vh;background:transparent;overflow:hidden;';
+      dialog.style.cssText = 'all:initial;position:fixed;inset:0;margin:0;padding:0;border:0;max-width:none;max-height:none;width:100vw;height:100vh;background:rgba(10,12,22,0.44);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);overflow:hidden;';
       dialog.addEventListener('cancel', event => {
         event.preventDefault();
         if (current?.nonce !== options.nonce) return;
@@ -217,7 +220,7 @@
       iframe.tabIndex = 0;
       iframe.autofocus = true;
       iframe.allow = 'clipboard-write';
-      iframe.style.cssText = 'border:0;position:fixed;inset:0;width:100%;height:100%;display:block;background:transparent;color-scheme:normal;';
+      iframe.style.cssText = 'border:0;position:fixed;inset:0;width:100%;height:100%;display:block;background:transparent;color-scheme:light;';
       iframe.src = chrome.runtime.getURL('search.html') + '?embedded=' + encodeURIComponent(options.nonce);
       const state = { host, dialog, iframe, nonce: options.nonce, targetTabId: options.targetTabId,
         previousFocus: document.activeElement, authorized: false, timer: null, pagehide: null };
@@ -253,7 +256,7 @@
       state.timer = setTimeout(() => {
         if (current === state && !state.authorized) notify({ type: 'page-search-overlay-failed', nonce: state.nonce });
       }, 7000);
-      return { ok: true };
+      return { ok: true, osDark: getOsDark() };
     }
     if (!current || current.nonce !== options.nonce) return { ok: false, missing: true };
     if (action === 'authorized') {
@@ -266,7 +269,7 @@
     if (action === 'focus') {
       if (!current.host.isConnected) { remove(false); return { ok: false, missing: true }; }
       try { current.iframe.focus({ preventScroll: true }); } catch { current.iframe.focus(); }
-      return { ok: true };
+      return { ok: true, osDark: getOsDark() };
     }
     return { ok: false };
   };

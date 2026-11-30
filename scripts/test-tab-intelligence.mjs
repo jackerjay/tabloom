@@ -26,7 +26,9 @@ import {
   isGenericDomainGroupName,
   normalizeAggregationRules,
   parseAggregationRule,
+  preRouteIncrementalTabs,
   resolveTabAggregationIdentity,
+  selectRelevantAnchors,
   suggestLabelForTabs,
   testAggregationRuleAgainstTabs,
 } from '../server/tab-intelligence.mjs';
@@ -98,7 +100,7 @@ function loadServerHelpers() {
     URL, AbortController, createHash, AnalysisCache, AcpClient: NoopAcp,
     auditGroupAggregation, buildBatchPrefixClusters, clusterTabsByContentTheme, consolidateAndAuditGroups,
     distillGroupProfiles, extractSystemTokens, extractUrlProfile, inferTabContentTopic, isGenericDomainGroupName,
-    normalizeAggregationRules, resolveTabAggregationIdentity, suggestLabelForTabs,
+    normalizeAggregationRules, preRouteIncrementalTabs, resolveTabAggregationIdentity, selectRelevantAnchors, suggestLabelForTabs,
     path, os, fileURLToPath, setTimeout, clearTimeout,
     console: { log() {}, error() {} },
     process: { env: {}, pid: process.pid },
@@ -489,4 +491,42 @@ test('buildAggregationRuleSuggestions inspects page content and query params whi
   const consolidated = narrowWlSug.find(s => s.rule === 'https://console.example.com/deploy/namespace/*' && s.kind === 'refine');
   assert.ok(consolidated, 'should recommend consolidating fragmented narrow subpath rules when sibling tabs open');
   assert.equal(consolidated.replacesList?.length, 2);
+});
+
+test('selectRelevantAnchors and preRouteIncrementalTabs reduce incremental tokens without leaking generic/DocHub ambiguity', () => {
+  const anchors = [
+    {
+      name: 'ConfigSys 发布',
+      pinned: true,
+      topPrefixes: [{ prefix: 'console.example.com/deploy/config', count: 4 }],
+      topHosts: [{ host: 'console.example.com', count: 4 }],
+      keywords: ['ConfigSys', 'shop.promo'],
+      samples: Array.from({ length: 6 }, (_, i) => ({ id: i + 1, title: `样本${i}`, urlPrefix: 'console.example.com/deploy/config', summary: '长摘要'.repeat(20) })),
+    },
+    ...Array.from({ length: 14 }, (_, i) => ({
+      name: `其他无关项目${i}`,
+      topHosts: [{ host: `unrelated-${i}.example.com`, count: 2 }],
+      samples: [{ id: 900 + i, title: `无关页${i}`, host: `unrelated-${i}.example.com` }],
+    })),
+  ];
+  const missCfg = { id: 501, title: 'ConfigSys namespace', url: 'https://console.example.com/deploy/config/namespace/shop.promo.new', snippet: '正'.repeat(900) };
+  const missDoc = { id: 502, title: '新方案评审', url: 'https://docs.google.com/document/d/Abc123', snippet: '文档内容讨论营销模型设计' };
+  const missBm = { id: 503, title: '手藏工具', url: 'https://custom.example.com/x', bookmarkPath: '开发/其他无关项目2' };
+
+  const pruned = selectRelevantAnchors(anchors, [missCfg], { maxGroups: 4, maxSamplesPerGroup: 2 });
+  assert.equal(pruned.length, 4);
+  assert.equal(pruned[0].name, 'ConfigSys 发布');
+  assert.equal(pruned[0].samples.length, 2);
+
+  const routed = preRouteIncrementalTabs([missCfg, missDoc, missBm], { existingGroupAnchors: anchors });
+  assert.equal(routed.matched.get(501)?.group?.name, 'ConfigSys 发布');
+  assert.equal(routed.matched.get(503)?.group?.name, '其他无关项目2');
+  assert.equal(routed.matched.has(502), false, 'DocHub doc must still go to semantic AI clustering');
+  assert.deepEqual(routed.remaining.map(t => t.id), [502]);
+
+  const api = loadServerHelpers();
+  const incMsgs = api.buildMessages([missCfg], { mode: 'incremental', context: { existingGroupAnchors: anchors } });
+  const incTabs = JSON.parse(incMsgs[1].content.split('标签页列表：\n')[1]);
+  assert.ok(incTabs[0].snippet.length <= 450, 'incremental prompt trims snippet to compact budget');
+  assert.equal(incMsgs[1].content.includes('无关页13'), false, 'incremental prompt prunes irrelevant anchor groups');
 });

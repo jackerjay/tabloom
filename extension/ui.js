@@ -89,6 +89,12 @@ function paintAutoDiscard(select, value, { allowCustom = true } = {}) {
     allowCustom,
   });
 }
+function formatTokenCount(value) {
+  const n = Math.max(0, Math.round(Number(value) || 0));
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${(n / 1_000_000).toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1')}M`;
+}
 function analysisSummary(result) {
   const titles = result?.titleStats, cache = result?.cache, audit = result?.aggregationAudit, parts = [];
   const count = value => Math.max(0, Number(value) || 0);
@@ -104,6 +110,17 @@ function analysisSummary(result) {
   if (audit?.checked) {
     if (count(audit.consolidatedCount) > 0) parts.push(`聚合检查合并 ${count(audit.consolidatedCount)} 处拆分组`);
     else if (count(audit.issueCountAfter) > 0) parts.push(`聚合检查提示 ${count(audit.issueCountAfter)} 处可合并`);
+  }
+  const calls = count(result?.agentCalls);
+  const totalTok = count(result?.usage?.totalTokens);
+  if (calls > 0 && totalTok > 0) {
+    parts.push(`调用 Agent ${calls} 次（${formatTokenCount(totalTok)} token）`);
+  } else if (totalTok > 0) {
+    parts.push(`消耗 ${formatTokenCount(totalTok)} token`);
+  } else if (calls > 0) {
+    parts.push(`调用 Agent ${calls} 次`);
+  } else if (result?.source === 'ai' && count(cache?.hits) > 0 && count(cache?.misses) === 0 && (result?.agentCalls === 0 || result?.usage === null)) {
+    parts.push('0 token（全缓存命中）');
   }
   return parts.join('，');
 }
@@ -645,7 +662,11 @@ function openGroupCloseMenu({
       anchorEl.focus?.();
     }
   };
-  const onScroll = () => closeActiveGroupCloseMenu();
+  const onScroll = e => {
+    if (e?.target && menu.contains(e.target)) return;
+    if (!anchorEl.isConnected) return closeActiveGroupCloseMenu();
+    position();
+  };
   document.addEventListener('pointerdown', onDown, true);
   document.addEventListener('keydown', onKey, true);
   window.addEventListener('resize', onScroll);
@@ -956,6 +977,13 @@ function enhanceSelect(selectEl, opts = {}) {
       if (menu.contains(e.target) || trigger.contains(e.target)) return;
       close({ returnFocus: false });
     };
+    const onDocKey = e => {
+      if (e.key === 'Escape' && menu) {
+        e.preventDefault();
+        e.stopPropagation();
+        close({ returnFocus: true });
+      }
+    };
     const onWinScroll = e => {
       if (!menu) return;
       if (e.target && menu.contains(e.target)) return;
@@ -963,10 +991,12 @@ function enhanceSelect(selectEl, opts = {}) {
     };
     const onWinResize = () => positionMenu();
     document.addEventListener('pointerdown', onDocPointer, true);
+    document.addEventListener('keydown', onDocKey, true);
     window.addEventListener('scroll', onWinScroll, true);
     window.addEventListener('resize', onWinResize);
     cleanupFns.push(() => {
       document.removeEventListener('pointerdown', onDocPointer, true);
+      document.removeEventListener('keydown', onDocKey, true);
       window.removeEventListener('scroll', onWinScroll, true);
       window.removeEventListener('resize', onWinResize);
     });
@@ -1176,6 +1206,35 @@ function initAutoDiscardControl(opts = {}) {
     invalidMessage: '请输入 5 分钟 ~ 30 天（43200 分钟）之间的有效时长',
     toastPrefix: '空闲休眠阈值',
   });
+}
+
+function initAutoMinBatchControl({ selectEl, initialValue = 1, onSave } = {}) {
+  if (!selectEl) return null;
+  const normalize = v => {
+    const n = Number(String(v ?? '').trim());
+    return Number.isInteger(n) && n >= 1 && n <= 20 ? n : 1;
+  };
+  let current = normalize(initialValue);
+  if (typeof enhanceSelect === 'function') {
+    enhanceSelect(selectEl, { variant: 'sm', searchPlaceholder: '选择攒批阈值…', minMenuWidth: 205 });
+  }
+  const apply = value => {
+    current = normalize(value);
+    selectEl.value = String(current);
+    if (typeof syncSearchableSelect === 'function') syncSearchableSelect(selectEl);
+  };
+  apply(current);
+  selectEl.onchange = async () => {
+    const next = normalize(selectEl.value);
+    if (next === current) return;
+    current = next;
+    await onSave?.(next);
+    if (typeof toast === 'function') {
+      const label = next <= 1 ? '满 1 页即触发' : `攒满 ${next} 页再触发`;
+      toast(`自动整理攒批阈值：${label}`, 'ok');
+    }
+  };
+  return { setValue: apply, getValue: () => current };
 }
 
 function shortModel(m) {
@@ -1921,6 +1980,10 @@ async function refreshHealthPill(el, { onStartRequest } = {}) {
       el.innerHTML = icon('alert', 12) + '<span class="pill-text">规则模式</span>';
       el.title = '未连接本地模型 / CLI';
     }
+    if (h?.usageStats) {
+      try { chrome.storage?.local?.set?.({ agentUsageStats: h.usageStats }); } catch { /* ignore */ }
+      try { document?.dispatchEvent?.(new CustomEvent('tt-usage-stats', { detail: h.usageStats })); } catch { /* ignore */ }
+    }
     return h;
   } catch {
     el.className = onStartRequest ? 'pill bad clickable' : 'pill bad';
@@ -2058,6 +2121,96 @@ async function initModelSelect(selectEl, { refreshBtn, metaEl, pillEl, cliContai
   await load();
   syncSearchableSelect(selectEl);
   return { reload: async () => { await load(); syncSearchableSelect(selectEl); } };
+}
+
+function renderAgentUsageBox(stats, { runsEl, tokensEl, wrapRunsEl, wrapTokensEl, topPreviewEl, heroPreviewEl, gridEl, subEl, resetBtn } = {}) {
+  const s = stats && typeof stats === 'object' ? stats : {};
+  const tok = s.tokens && typeof s.tokens === 'object' ? s.tokens : {};
+  const runs = Math.max(0, Number(s.organizeRuns) || 0);
+  const aiRuns = Math.max(0, Number(s.aiOrganizeRuns) || 0);
+  const cacheRuns = Math.max(0, Number(s.cacheOnlyRuns) || 0);
+  const calls = Math.max(0, Number(s.agentCalls) || 0);
+  const reported = Math.max(0, Number(s.usageReportedCalls) || 0);
+  const totalTokens = Math.max(0, Number(tok.totalTokens) || 0);
+  const inputTokens = Math.max(0, Number(tok.inputTokens) || 0);
+  const cachedTokens = Math.max(0, Number(tok.cachedInputTokens) || 0);
+  const outputTokens = Math.max(0, Number(tok.outputTokens) || 0);
+  const lang = typeof getUiLang === 'function' ? getUiLang() : 'zh';
+  const en = lang === 'en';
+
+  const tokenDisplay = totalTokens > 0 ? formatTokenCount(totalTokens) : '0';
+  const tooltip = en
+    ? `Organize runs: ${runs} (AI: ${aiRuns}, 0-token cache hits: ${cacheRuns}) · Agent calls: ${calls} · Tokens: ${totalTokens.toLocaleString()} (in ${inputTokens.toLocaleString()}, cached ${cachedTokens.toLocaleString()}, out ${outputTokens.toLocaleString()})`
+    : `总整理 ${runs} 次（Agent 推理 ${aiRuns} 次 / 缓存零耗 ${cacheRuns} 次）· 底层调用 ${calls} 次\n累计 Token：${totalTokens.toLocaleString()}（输入 ${inputTokens.toLocaleString()} / 命中缓存 ${cachedTokens.toLocaleString()} / 输出 ${outputTokens.toLocaleString()}）`;
+
+  if (runsEl) runsEl.textContent = String(runs);
+  if (tokensEl) tokensEl.textContent = tokenDisplay;
+  if (wrapRunsEl) wrapRunsEl.title = tooltip;
+  if (wrapTokensEl) wrapTokensEl.title = tooltip;
+  if (topPreviewEl) {
+    const topTxt = en ? `${runs} runs · ${tokenDisplay} tok` : `${runs} 次 · ${tokenDisplay} token`;
+    const span = topPreviewEl.querySelector?.('.usage-preview-text') || topPreviewEl;
+    span.textContent = topTxt;
+    topPreviewEl.title = tooltip;
+  }
+  if (heroPreviewEl) {
+    const heroTxt = runs === 0 && calls === 0 && totalTokens === 0
+      ? (en ? 'Agent: 0 runs · 0 tokens' : 'Agent 整理 0 次 · 累计 0 token')
+      : totalTokens === 0 && calls > 0 && reported === 0
+        ? (en ? `Agent: ${runs} runs (${calls} calls · usage unreported)` : `Agent 整理 ${runs} 次（调用 ${calls} 次 · 未返回 token 明细）`)
+        : (en
+          ? `Agent: ${runs} runs (${aiRuns} AI / ${cacheRuns} cached) · ${tokenDisplay} tokens`
+          : `Agent 整理 ${runs} 次（AI ${aiRuns} / 缓存 ${cacheRuns}）· 累计 ${tokenDisplay} token`);
+    const span = heroPreviewEl.querySelector?.('.hero-usage-text') || heroPreviewEl;
+    span.textContent = heroTxt;
+    heroPreviewEl.title = tooltip;
+  }
+
+  if (gridEl) {
+    const items = en
+      ? [
+          ['Organize Runs', String(runs), `${aiRuns} AI · ${cacheRuns} cache`],
+          ['Agent Calls', String(calls), reported < calls ? `${reported} reported` : (calls ? 'All tracked' : 'Idle')],
+          ['Total Tokens', totalTokens.toLocaleString(), totalTokens > 0 ? `In ${formatTokenCount(inputTokens)} / Out ${formatTokenCount(outputTokens)}` : 'No token spent yet'],
+          ['Cached Input', cachedTokens.toLocaleString(), inputTokens > 0 ? `${Math.round((cachedTokens / inputTokens) * 100)}% prompt cache` : '0% prompt cache'],
+        ]
+      : [
+          ['整理次数', String(runs), `AI ${aiRuns} 次 · 缓存零耗 ${cacheRuns} 次`],
+          ['Agent 调用', String(calls), reported < calls ? `含 ${reported} 次返回明细` : (calls ? '均返回精确明细' : '待首次调用')],
+          ['累计消耗 Token', totalTokens.toLocaleString(), totalTokens > 0 ? `输入 ${formatTokenCount(inputTokens)} / 输出 ${formatTokenCount(outputTokens)}` : '暂未消耗'],
+          ['Prompt 缓存命中', cachedTokens.toLocaleString(), inputTokens > 0 ? `命中率 ${Math.round((cachedTokens / inputTokens) * 100)}%` : '暂无记录'],
+        ];
+    gridEl.innerHTML = items.map(([label, val, hint]) => `
+      <div class="usage-metric">
+        <span class="usage-metric-label">${escapeHtml(label)}</span>
+        <b class="usage-metric-val">${escapeHtml(val)}</b>
+        <span class="usage-metric-hint">${escapeHtml(hint)}</span>
+      </div>
+    `).join('');
+  }
+
+  if (subEl) {
+    const lr = s.lastRun;
+    if (!lr || !lr.at) {
+      subEl.textContent = en
+        ? 'Counts every organize run, Agent call, and exact CLI/API token usage locally.'
+        : '本地记录每次整理次数、Agent 推理调用及 CLI / API 返回的精确 Token 消耗。';
+    } else {
+      const t = new Date(lr.at).toLocaleTimeString(en ? 'en-US' : 'zh-CN', { hour: '2-digit', minute: '2-digit' });
+      const u = lr.usage;
+      const tokNote = u?.totalTokens > 0
+        ? (en ? `${u.totalTokens.toLocaleString()} tokens` : `消耗 ${u.totalTokens.toLocaleString()} token`)
+        : (lr.agentCalls > 0 ? (en ? 'usage not reported by backend' : '该引擎未返回 token 明细') : (en ? '0 tokens (cached)' : '0 token（缓存复用）'));
+      const engine = lr.model || lr.backend || (lr.source === 'ai' ? 'AI' : (en ? 'Heuristic' : '规则'));
+      subEl.textContent = en
+        ? `Last: ${t} · ${engine} · ${tokNote}`
+        : `最近一次：${t} · ${engine} · ${tokNote}`;
+    }
+  }
+
+  if (resetBtn) {
+    resetBtn.disabled = runs === 0 && calls === 0 && totalTokens === 0;
+  }
 }
 
 async function initUpdateCard({
@@ -2273,10 +2426,14 @@ const THEME_MODES = [
   { id: 'dark', label: '深色', icon: 'moon', title: '始终深色' },
 ];
 const themeMQ = window.matchMedia('(prefers-color-scheme: dark)');
+const IS_EMBEDDED_FRAME = (() => { try { return typeof self !== 'undefined' && typeof top !== 'undefined' && self !== top; } catch { return true; } })();
 let themeMode = 'dark';
+let hostOsDark = null;
 
 function resolvedTheme() {
-  return themeMode === 'auto' ? (themeMQ.matches ? 'dark' : 'light') : themeMode;
+  if (themeMode !== 'auto') return themeMode;
+  if (IS_EMBEDDED_FRAME && typeof hostOsDark === 'boolean') return hostOsDark ? 'dark' : 'light';
+  return themeMQ.matches ? 'dark' : 'light';
 }
 
 function paintThemeSeg() {
@@ -2305,7 +2462,10 @@ function applyTheme(animate = false) {
     applyTheme._t = setTimeout(() => root.classList.remove('theme-switching'), 360);
   }
   root.dataset.theme = next;
-  try { localStorage.setItem('themeMode', themeMode); } catch { /* 忽略 */ }
+  try {
+    localStorage.setItem('themeMode', themeMode);
+    localStorage.setItem('themeResolved', next);
+  } catch { /* 忽略 */ }
   paintThemeSeg();
 }
 
@@ -2343,12 +2503,26 @@ function buildThemeSegs() {
 
 async function initTheme() {
   buildThemeSegs();
+  const publishOsDark = () => {
+    if (!IS_EMBEDDED_FRAME) {
+      chrome.storage.local?.set?.({ osPrefersDark: themeMQ.matches })?.catch?.(() => {});
+    }
+  };
   try {
-    const { themeMode: stored } = await chrome.storage.sync.get('themeMode');
+    const [syncRes, localRes] = await Promise.all([
+      chrome.storage.sync.get('themeMode').catch(() => ({})),
+      IS_EMBEDDED_FRAME && chrome.storage.local?.get ? chrome.storage.local.get('osPrefersDark').catch(() => ({})) : Promise.resolve({}),
+    ]);
+    const stored = syncRes?.themeMode;
     if (THEME_MODES.some(m => m.id === stored)) themeMode = stored;
+    if (typeof localRes?.osPrefersDark === 'boolean') hostOsDark = localRes.osPrefersDark;
   } catch { /* 忽略 */ }
+  publishOsDark();
   applyTheme();
-  const healAuto = () => { if (themeMode === 'auto') applyTheme(true); };
+  const healAuto = () => {
+    publishOsDark();
+    if (themeMode === 'auto') applyTheme(true);
+  };
   themeMQ.addEventListener('change', healAuto);
   // 兜底自愈：个别嵌入/无头环境系统翻转可能漏发 change；回到前台时重新解析 auto
   window.addEventListener('focus', healAuto);
@@ -2360,6 +2534,12 @@ async function initTheme() {
       if (v !== themeMode && THEME_MODES.some(m => m.id === v)) {
         themeMode = v;
         applyTheme(true);
+      }
+    } else if (area === 'local' && changes.osPrefersDark && IS_EMBEDDED_FRAME) {
+      const v = changes.osPrefersDark.newValue;
+      if (typeof v === 'boolean' && v !== hostOsDark) {
+        hostOsDark = v;
+        if (themeMode === 'auto') applyTheme(true);
       }
     }
   });
