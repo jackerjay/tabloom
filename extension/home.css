@@ -7,7 +7,6 @@
   min-height: 100dvh;
   background-color: var(--bg);
   background-image: var(--ambient);
-  background-attachment: fixed;
   color: var(--text);
   overflow-x: clip;
 }
@@ -21,9 +20,9 @@
   align-items: center;
   gap: 12px;
   padding: 11px 24px;
-  background: color-mix(in oklab, var(--bg) 82%, transparent);
-  -webkit-backdrop-filter: blur(20px) saturate(1.2);
-  backdrop-filter: blur(20px) saturate(1.2);
+  background: color-mix(in oklab, var(--bg) 88%, transparent);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
+  backdrop-filter: blur(10px) saturate(1.15);
   border-bottom: 1px solid var(--border);
 }
 .web-top .brand {
@@ -83,8 +82,6 @@
   border-radius: 999px;
   padding: 5px 13px;
   white-space: nowrap;
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
   max-width: 100%;
   overflow: hidden;
 }
@@ -271,8 +268,6 @@
   border: 1px solid color-mix(in oklab, oklch(100% 0 0) 11%, transparent);
   border-radius: var(--radius-card);
   padding: 0 9px 0 18px;
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
   box-shadow: var(--glass-hi), 0 18px 38px -16px rgba(0, 0, 0, 0.52);
   transition: box-shadow 0.18s ease, border-color 0.18s ease;
 }
@@ -350,8 +345,6 @@
   border-radius: 999px;
   padding: 3px;
   gap: 2px;
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
 }
 .src-chips button {
   border: 0 !important;
@@ -452,8 +445,6 @@
   background: var(--glass-bg);
   border: 1px solid var(--border);
   border-radius: 14px;
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
   box-shadow: var(--glass-hi);
 }
 .toolbar.pop-open,
@@ -635,8 +626,6 @@
   background: var(--glass-bg);
   border: 1px solid var(--border-strong);
   border-radius: 13px;
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -662,8 +651,6 @@
   background: var(--glass-bg);
   border: 1px solid var(--border);
   border-radius: 13px;
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
 }
 .sug-head {
   display: flex;
@@ -830,9 +817,8 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
   overflow: hidden;
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
-  box-shadow: var(--glass-hi), 0 16px 34px -20px rgba(0, 0, 0, 0.5);
+  contain: layout style;
+  box-shadow: var(--glass-hi), 0 12px 24px -16px rgba(0, 0, 0, 0.42);
   transition: border-color 0.18s ease;
 }
 .home .group-grid > .sp-group:hover {

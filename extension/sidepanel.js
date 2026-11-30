@@ -2,6 +2,8 @@
 const $ = id => document.getElementById(id);
 let windowId = null;
 let refreshTimer = null;
+let pendingHiddenRefresh = false;
+let pendingHiddenSpRuleHints = false;
 let lastData = { tabs: [], groups: [], activeId: null };
 let searchTerm = '';
 let panelWindowRequest = null;
@@ -1091,12 +1093,19 @@ $('dedupUndo').onclick = async () => {
 };
 
 function scheduleRefresh() {
+  if (document.hidden) {
+    pendingHiddenRefresh = true;
+    return;
+  }
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(refresh, 300);
 }
 
 for (const ev of ['onCreated', 'onRemoved', 'onAttached', 'onDetached', 'onMoved']) {
-  chrome.tabs[ev].addListener(() => { scheduleRefresh(); scheduleSidepanelRuleHints(); });
+  chrome.tabs[ev].addListener(() => {
+    scheduleRefresh();
+    if (ev !== 'onMoved') scheduleSidepanelRuleHints();
+  });
 }
 chrome.tabs.onActivated.addListener(info => {
   if (windowId !== null && info.windowId !== windowId) return;
@@ -1117,7 +1126,17 @@ chrome.windows?.onFocusChanged?.addListener(focusedWindowId => {
   if (windowId !== null && focusedWindowId === windowId) scheduleRefresh();
 });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) scheduleRefresh();
+  if (document.hidden) return;
+  if (pendingHiddenRefresh) {
+    pendingHiddenRefresh = false;
+    refresh();
+  } else {
+    scheduleRefresh();
+  }
+  if (pendingHiddenSpRuleHints) {
+    pendingHiddenSpRuleHints = false;
+    scheduleSidepanelRuleHints();
+  }
 });
 
 /* ---------------- 控制区 ---------------- */
@@ -1301,8 +1320,12 @@ async function refreshSidepanelRuleHints() {
   } catch { /* ignore */ }
 }
 function scheduleSidepanelRuleHints() {
+  if (document.hidden) {
+    pendingHiddenSpRuleHints = true;
+    return;
+  }
   if (spRuleHintsTimer) clearTimeout(spRuleHintsTimer);
-  spRuleHintsTimer = setTimeout(() => { spRuleHintsTimer = null; refreshSidepanelRuleHints(); }, 450);
+  spRuleHintsTimer = setTimeout(() => { spRuleHintsTimer = null; refreshSidepanelRuleHints(); }, 2000);
 }
 
 if ($('spAggRuleTestBtn')) {

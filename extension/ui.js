@@ -684,6 +684,30 @@ function openGroupCloseMenu({
   };
 }
 
+const _ssLangRegistry = new Set();
+let _ssLangBound = false;
+function registerSearchableSelectSync(api, trigger) {
+  if (!_ssLangBound && typeof document !== 'undefined') {
+    _ssLangBound = true;
+    document.addEventListener('tt-lang-change', () => {
+      for (const entry of [..._ssLangRegistry]) {
+        const trig = entry.triggerRef ? entry.triggerRef.deref() : entry.trigger;
+        const inst = entry.apiRef ? entry.apiRef.deref() : entry.api;
+        if (!trig || !inst || !trig.isConnected) {
+          _ssLangRegistry.delete(entry);
+          continue;
+        }
+        inst.sync();
+      }
+    });
+  }
+  if (typeof WeakRef === 'function') {
+    _ssLangRegistry.add({ triggerRef: new WeakRef(trigger), apiRef: new WeakRef(api) });
+  } else {
+    _ssLangRegistry.add({ trigger, api });
+  }
+}
+
 function enhanceSelect(selectEl, opts = {}) {
   if (typeof document === 'undefined' || !selectEl || selectEl.nodeName !== 'SELECT') return null;
   if (selectEl._searchableSelect) {
@@ -1037,12 +1061,14 @@ function enhanceSelect(selectEl, opts = {}) {
     }
   };
 
-  if (typeof MutationObserver !== 'undefined') {
-    const obs = new MutationObserver(() => sync());
+  if (opts.observeMutations !== false && typeof MutationObserver !== 'undefined') {
+    const obs = new MutationObserver(() => {
+      if (!selectEl.isConnected) { obs.disconnect(); return; }
+      sync();
+    });
     obs.observe(selectEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'title'] });
   }
   selectEl.addEventListener('change', () => sync());
-  document.addEventListener('tt-lang-change', () => sync());
 
   const api = {
     trigger,
@@ -1055,6 +1081,7 @@ function enhanceSelect(selectEl, opts = {}) {
       sync();
     },
   };
+  registerSearchableSelectSync(api, trigger);
   selectEl._searchableSelect = api;
   sync();
   return api;

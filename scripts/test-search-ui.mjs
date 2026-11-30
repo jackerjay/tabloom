@@ -36,7 +36,7 @@ test('unreadable command state clears a previously ready status instead of claim
 });
 test('Bookmark connection count reads local Chrome bookmarks tree without network calls',async()=>{
  const home=readFileSync(new URL('../extension/home.js',import.meta.url),'utf8');
- const snippet=home.slice(home.indexOf('async function refreshBookmarkIndexStatus'),home.indexOf("window.addEventListener('focus', () => { refreshSearchShortcut()"));
+ const snippet=home.slice(home.indexOf('async function refreshBookmarkIndexStatus'),home.indexOf("window.addEventListener('focus'"));
  const nodes={bookmarkIndexStatus:{textContent:''},bookmarkStatusRefresh:{disabled:false,textContent:'刷新统计'}};
  const context=vm.createContext({$:id=>nodes[id],chrome:{bookmarks:{getTree:async()=>[{children:[{title:'Dev',children:[{url:'https://github.com/'},{url:'https://developer.mozilla.org/'}]}]}]}}});
  vm.runInContext(snippet,context);await nodes.bookmarkStatusRefresh.onclick();
